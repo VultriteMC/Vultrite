@@ -1,0 +1,37 @@
+[package]
+name = "vultrite-wasm-host-common"
+version.workspace = true
+description = "Shared plumbing of the Vultrite WebAssembly plugin host."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+vultrite-core.workspace = true
+vultrite-auth.workspace = true
+vultrite-data = { workspace = true, features = ["default"] }
+vultrite-inventory.workspace = true
+vultrite-plugin-runtime.workspace = true
+vultrite-util.workspace = true
+vultrite-world.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hyper = { workspace = true }
+postcard = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+tracing-serde-structured = { workspace = true }
+wasm-encoder.workspace = true
+wasmparser.workspace = true
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+wasmtime-wasi-http = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,34 @@
+[package]
+name = "vultrite-wasm-host-v0_1"
+version.workspace = true
+description = "Vultrite WebAssembly plugin host for API v0.1."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+vultrite-core.workspace = true
+vultrite-wasm-host-common.workspace = true
+vultrite-config.workspace = true
+vultrite-data = { workspace = true, features = ["default"] }
+vultrite-inventory.workspace = true
+vultrite-macros.workspace = true
+vultrite-nbt.workspace = true
+vultrite-protocol = { workspace = true, features = ["default"] }
+vultrite-util.workspace = true
+vultrite-world.workspace = true
+bytes.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+uuid.workspace = true
+wasmtime = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,30 @@
+[package]
+name = "vultrite-inventory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vultrite-protocol.workspace = true
+vultrite-data = { workspace = true, features = [
+    "item",
+    "screen",
+    "data_component",
+    "recipes",
+    "tag",
+    "enchantment",
+    "potion",
+    "statistic",
+] }
+
+vultrite-util.workspace = true
+vultrite-nbt.workspace = true
+
+rand.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+rustc-hash.workspace = true
+
+[lints]
+workspace = true

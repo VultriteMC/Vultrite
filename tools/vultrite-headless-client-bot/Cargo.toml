@@ -1,0 +1,24 @@
+[package]
+name = "vultrite-headless-client-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+vultrite-config.workspace = true
+vultrite-core.workspace = true
+vultrite-data.workspace = true
+vultrite-protocol.workspace = true
+vultrite-util.workspace = true
+rayon.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tokio-util.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

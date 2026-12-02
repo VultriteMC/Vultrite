@@ -1,0 +1,21 @@
+[package]
+name = "vultrite-command"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vultrite-util.workspace = true
+vultrite-protocol = { workspace = true, features = ["default"] }
+vultrite-data = { workspace = true, features = ["default"] }
+vultrite-nbt.workspace = true
+vultrite-codecs.workspace = true
+
+uuid.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
