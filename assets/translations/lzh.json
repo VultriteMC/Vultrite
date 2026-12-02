@@ -1,0 +1,12 @@
+{
+  "commands.vultrite.version": "Vultrite %s\n",
+  "commands.vultrite.description": "輔佐萬民，共架迅捷精良之創世神司服器。\n",
+  "commands.vultrite.minecraft_version": "(創世神 %s，規約 %s)\n",
+  "commands.vultrite.github": "[GitHub 卷庫]",
+  "commands.vultrite.website": "[官網驛站]",
+  "commands.vultrite.version.hover": "擊以謄錄版本",
+  "commands.vultrite.description.hover": "擊以謄錄簡介",
+  "commands.vultrite.minecraft_version.hover": "擊以謄錄創世神版本",
+  "commands.vultrite.github.hover": "擊以啟卷庫。",
+  "commands.vultrite.website.hover": "擊以啟網址。"
+}

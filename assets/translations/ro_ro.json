@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Împuternicind tuturor posibilitatea de a găzdui servere de\nMinecraft rapide și eficiente.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s, Protocol %s)\n",
+    "commands.vultrite.github": "[Repozitoriu Github]",
+    "commands.vultrite.website": "[Website]",
+    "commands.vultrite.version.hover": "Click pentru a copia versiunea",
+    "commands.vultrite.description.hover": "Click pentru a copia descrierea",
+    "commands.vultrite.minecraft_version.hover": "Click pentru a copia versiunea Minecraft",
+    "commands.vultrite.github.hover": "Click pentru a deschide repozitoriul.",
+    "commands.vultrite.website.hover": "Click pentru a deschide website-ul."
+}

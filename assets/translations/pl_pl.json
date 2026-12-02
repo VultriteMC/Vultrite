@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Sprawiamy że każdy może hostować szybkie \ni wydajne serwery Minecraft.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s Protokół %s)\n",
+    "commands.vultrite.github": "[Repozytorium Github]",
+    "commands.vultrite.website": "[Strona internetowa]",
+    "commands.vultrite.version.hover": "Kliknij aby skopiować wersję",
+    "commands.vultrite.description.hover": "Kliknij aby skopiować opis",
+    "commands.vultrite.minecraft_version.hover": "Kliknij aby skopiować wersję Minecraft",
+    "commands.vultrite.github.hover": "Kliknij aby otworzyć repozytorium.",
+    "commands.vultrite.website.hover": "Kliknij aby otworzyć stronę internetową."
+}

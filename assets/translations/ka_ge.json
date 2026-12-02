@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "ვაძლევთ ყველას შესაძლებლობას შექმნან სწრაფი \nდა ქმედითი  Minecraft სერვერები.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s, პროტოკოლი %s)\n",
+    "commands.vultrite.github": "[Github სათავსი]",
+    "commands.vultrite.website": "[ვებსაიტი]",
+    "commands.vultrite.version.hover": "დააჭირე, რომ დააკოპირო ვერსია",
+    "commands.vultrite.description.hover": "დააჭირე, რომ დააკოპირო აღწერილობა",
+    "commands.vultrite.minecraft_version.hover": "დააჭირე, რომ დააკოპირო Minecraft ვერსია",
+    "commands.vultrite.github.hover": "დააჭირე, რომ გახსნა სათავსი.",
+    "commands.vultrite.website.hover": "დააჭირე, რომ გახსნა ვებსაიტი."
+}

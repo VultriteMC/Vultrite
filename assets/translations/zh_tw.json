@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "讓每個人都能輕鬆架設快速且高效能的 Minecraft 伺服器。\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s，通訊協定 %s)\n",
+    "commands.vultrite.github": "[GitHub 原始碼儲存庫]",
+    "commands.vultrite.website": "[官方網站]",
+    "commands.vultrite.version.hover": "點擊以複製版本資訊",
+    "commands.vultrite.description.hover": "點擊以複製說明",
+    "commands.vultrite.minecraft_version.hover": "點擊以複製 Minecraft 版本",
+    "commands.vultrite.github.hover": "點擊以開啟原始碼儲存庫。",
+    "commands.vultrite.website.hover": "點擊以開啟官方網站。"
+}

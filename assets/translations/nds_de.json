@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Mookt dat jedermann mööglich, flinke Minecraft Server to kriegen.",
+    "commands.vultrite.minecraft_version": "(Minecraft %1$s, Protokoll %2$s)\n",
+    "commands.vultrite.github": "[GitHub-Repository]",
+    "commands.vultrite.website": "[Websiet]",
+    "commands.vultrite.version.hover": "Drück hier, üm de Version to koperen.",
+    "commands.vultrite.description.hover": "Drück hier, üm de Version to koperen.",
+    "commands.vultrite.minecraft_version.hover": "Drück hier, üm de Minecraft-Version to koperen.",
+    "commands.vultrite.github.hover": "Drück hier, üm de GitHub-Repository to opdoon.",
+    "commands.vultrite.website.hover": "Drück hier, üm de Websiet to opdoon."
+}

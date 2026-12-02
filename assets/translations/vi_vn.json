@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Giúp bất cứ ai có thể host một server Minecraft nhanh và mượt.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %1$s, Giao thức %2$s)\n",
+    "commands.vultrite.github": "[Repositorys GitHub]",
+    "commands.vultrite.website": "[Trang web]",
+    "commands.vultrite.version.hover": "Click để sao chép phiên bản",
+    "commands.vultrite.description.hover": "Click để sao chép mô tả",
+    "commands.vultrite.minecraft_version.hover": "Click để sao chép phiên bản Minecraft",
+    "commands.vultrite.github.hover": "Click để mở repository.",
+    "commands.vultrite.website.hover": "Click để mở trang web."
+}

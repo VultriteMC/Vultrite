@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "vultrite:acacia_dark_oak_mangrove_cherry_doors_redstone",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

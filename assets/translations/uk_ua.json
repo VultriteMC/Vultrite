@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Допомагаємо кожному запускати швидкі \nта ефективні сервери в Minecraft.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s, Протокол %s)\n",
+    "commands.vultrite.github": "[Github репозиторій]",
+    "commands.vultrite.website": "[Сайт]",
+    "commands.vultrite.version.hover": "Натисніть щоб скопіювати версію",
+    "commands.vultrite.description.hover": "Натисніть щоб скопіювати опис",
+    "commands.vultrite.minecraft_version.hover": "Натисніть щоб скопіювати версію Minecraft",
+    "commands.vultrite.github.hover": "Натисніть щоб відкрити репозиторій.",
+    "commands.vultrite.website.hover": "Натисніть щоб відкрити сайт."
+}

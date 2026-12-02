@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Herkesin hızlı ve verimli Minecraft sunucuları kurmasını sağlar.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s, Protokol %s)\n",
+    "commands.vultrite.github": "[Github Deposu]",
+    "commands.vultrite.website": "[Web Sitesi]",
+    "commands.vultrite.version.hover": "Sürümü kopyalamak için tıkla",
+    "commands.vultrite.description.hover": "Açıklamayı kopyalamak için tıkla",
+    "commands.vultrite.minecraft_version.hover": "Minecraft sürümünü kopyalamak için tıkla",
+    "commands.vultrite.github.hover": "Depoyu açmak için tıkla.",
+    "commands.vultrite.website.hover": "Web sitesini açmak için tıkla."
+}

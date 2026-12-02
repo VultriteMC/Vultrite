@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Omogućuje svima pokretanje brzih \ni učinkovitih Minecraft servera.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s, Protokol %s)\n",
+    "commands.vultrite.github": "[GitHub Repozitorij]",
+    "commands.vultrite.website": "[Web-stranica]",
+    "commands.vultrite.version.hover": "Klikni za kopiranje verzije",
+    "commands.vultrite.description.hover": "Klikni za kopiranje opisa",
+    "commands.vultrite.minecraft_version.hover": "Klikni za kopiranje Minecraft verzije",
+    "commands.vultrite.github.hover": "Klikni za otvaranje repozitorija.",
+    "commands.vultrite.website.hover": "Klikni za otvaranje stranice."
+}

@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "Duke i fuqizuar të gjithë të hostojnë serverë Minecraft \ntë shpejtë dhe efikas.\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %1$s, Protokolli %2$s)\n",
+    "commands.vultrite.github": "[Depoja në GitHub]",
+    "commands.vultrite.website": "[Faqja e internetit]",
+    "commands.vultrite.version.hover": "Kliko për të kopjuar versionin",
+    "commands.vultrite.description.hover": "Kliko për të kopjuar përshkrimin",
+    "commands.vultrite.minecraft_version.hover": "Kliko për të kopjuar versionin e Minecraft",
+    "commands.vultrite.github.hover": "Kliko për të hapur depon.",
+    "commands.vultrite.website.hover": "Kliko për të hapur faqen e internetit."
+}

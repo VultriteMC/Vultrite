@@ -1,0 +1,12 @@
+{
+    "commands.vultrite.version": "Vultrite %s\n",
+    "commands.vultrite.description": "让每个人都能搭建快速且高效的 Minecraft 服务器。\n",
+    "commands.vultrite.minecraft_version": "(Minecraft %s，协议 %s)\n",
+    "commands.vultrite.github": "[GitHub 仓库]",
+    "commands.vultrite.website": "[官方网站]",
+    "commands.vultrite.version.hover": "点击复制版本号",
+    "commands.vultrite.description.hover": "点击复制描述",
+    "commands.vultrite.minecraft_version.hover": "点击复制 Minecraft 版本",
+    "commands.vultrite.github.hover": "点击打开仓库。",
+    "commands.vultrite.website.hover": "点击打开网站。"
+}

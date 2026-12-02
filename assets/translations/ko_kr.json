@@ -1,0 +1,12 @@
+{
+  "commands.vultrite.version": "Vultrite %s\n",
+  "commands.vultrite.description": "모든 사람이 빠르고 효율적인 마인크래프트 서버를 호스팅할 수 있도록 지원합니다.\n",
+  "commands.vultrite.minecraft_version": "(마인크래프트 %s, 프로토콜 %s)\n",
+  "commands.vultrite.github": "[깃허브 저장소]",
+  "commands.vultrite.website": "[웹사이트]",
+  "commands.vultrite.version.hover": "클릭하여 버전 복사",
+  "commands.vultrite.description.hover": "클릭하여 설명 복사",
+  "commands.vultrite.minecraft_version.hover": "클릭하여 마인크래프트 버전 복사",
+  "commands.vultrite.github.hover": "클릭하여 저장소 열기.",
+  "commands.vultrite.website.hover": "클릭하여 웹사이트 열기."
+}
