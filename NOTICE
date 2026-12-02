@@ -1,0 +1,16 @@
+Vultrite MC
+===========
+
+Vultrite MC is a modified fork based on Pumpkin (https://github.com/Pumpkin-MC/Pumpkin).
+
+License
+-------
+- Vultrite MC (server and core crates) is licensed under the GNU General Public License v3.0 (GPL-3.0). See the LICENSE file for the full verbatim license text.
+- Plugin API crates (`pumpkin-plugin-api`, `pumpkin-plugin-wit`, `pumpkin-plugin-utils`) remain dual-licensed under MIT OR Apache-2.0.
+- Third-party assets and Minecraft data remain subject to their respective licenses. See `assets/NOTICE.md` for details.
+
+Original Project Attribution
+----------------------------
+Based on Pumpkin by Aleksander Medvedev and the Pumpkin-MC contributors.
+Original repository: https://github.com/Pumpkin-MC/Pumpkin
+Original copyright notices have been preserved in accordance with GPL-3.0.
