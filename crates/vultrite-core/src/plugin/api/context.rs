@@ -115,6 +115,15 @@ impl Context {
         &self.metadata
     }
 
+    /// Opens a plugin database using [`super::db::DatabaseConfig`] (defaults to SQLite inside this plugin's data folder).
+    pub fn open_database(
+        &self,
+        config: &super::db::DatabaseConfig,
+    ) -> Result<super::db::Database, super::db::DbError> {
+        let folder = self.get_data_folder();
+        super::db::Database::connect(config, &folder)
+    }
+
     /// Retrieves the data folder path for the plugin, creating it if it does not exist.
     ///
     /// # Returns

@@ -1,4 +1,5 @@
 pub mod context;
+pub mod db;
 pub mod events;
 pub mod gui;
 pub mod tab_list;
@@ -7,6 +8,7 @@ pub mod title;
 use std::{pin::Pin, sync::Arc};
 
 pub use context::*;
+pub use db::*;
 pub use events::*;
 pub use tab_list::*;
 pub use title::*;
