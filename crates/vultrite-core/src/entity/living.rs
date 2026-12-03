@@ -2950,8 +2950,8 @@ impl LivingEntity {
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
             world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
             let looting_level;
-            let tool = if let Some(cause_ent) = cause {
-                if let Some(player) = cause_ent
+            let tool = if let Some(killer_ent) = killer {
+                if let Some(player) = killer_ent
                     .cast_any()
                     .downcast_ref::<crate::entity::player::Player>()
                 {
@@ -2974,7 +2974,8 @@ impl LivingEntity {
             let is_raining = world.is_raining();
             let is_thundering = world.is_thundering();
 
-            let has_player_kill = self.last_hurt_by_player_memory_time.load(Relaxed) > 0;
+            let has_player_kill = self.last_hurt_by_player_memory_time.load(Relaxed) > 0
+                || killer.is_some_and(|k| k.get_player().is_some());
 
             let params = LootContextParameters {
                 killed_by_player: Some(has_player_kill),
@@ -3064,6 +3065,7 @@ impl LivingEntity {
             let mut slots: Vec<_> = self.equipment_slots.values().cloned().collect();
             slots.extend([
                 EquipmentSlot::MAIN_HAND,
+                EquipmentSlot::OFF_HAND,
                 EquipmentSlot::BODY,
                 EquipmentSlot::SADDLE,
             ]);

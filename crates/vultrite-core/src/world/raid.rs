@@ -374,6 +374,10 @@ impl Raid {
                         if let Ok(mut equipment) = living.entity_equipment.try_lock() {
                             equipment.put(&EquipmentSlot::HEAD, banner.clone());
                         }
+                        // Paper / Vanilla parity: Raid Captain's Ominous Banner is a guaranteed (100%) drop.
+                        if let Ok(mut chances) = living.equipment_drop_chances.try_lock() {
+                            chances.insert(EquipmentSlot::HEAD, 2.0);
+                        }
                         living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
