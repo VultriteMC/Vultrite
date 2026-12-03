@@ -1903,7 +1903,13 @@ impl World {
             .filter_map(|entity| {
                 let base = entity.get_entity();
                 let entity_chunk = base.chunk_pos.load();
-                if !active_chunks.contains(&entity_chunk) {
+                // Paper parity: active raiders always tick while their chunk is loaded,
+                // even at low simulation_distance (e.g. 3) or outside EAR activation range.
+                let is_active_raider = entity
+                    .get_mob()
+                    .and_then(|m| m.as_raider())
+                    .is_some_and(|r| r.has_active_raid());
+                if !is_active_raider && !active_chunks.contains(&entity_chunk) {
                     return None;
                 }
                 if !level_for_entities.is_chunk_loaded(&entity_chunk) {
@@ -1911,7 +1917,11 @@ impl World {
                 }
                 // Paper/Spigot-style Entity Activation Range (EAR) + Dynamic AI Throttling (DAB):
                 // Entities far from all players tick at a reduced cadence spread by entity_id.
-                if entity_opt.enabled && !player_positions.is_empty() && inactive_interval > 1 {
+                if !is_active_raider
+                    && entity_opt.enabled
+                    && !player_positions.is_empty()
+                    && inactive_interval > 1
+                {
                     let epos = base.pos.load();
                     let min_dist_sq = player_positions
                         .iter()

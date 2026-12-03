@@ -449,32 +449,46 @@ impl Raid {
     pub fn find_random_spawn_pos(&self, world: &World, max_tries: usize) -> Option<BlockPos> {
         let seconds_remaining = self.raid_cooldown_ticks / 20;
         let how_far = (0.22 * (seconds_remaining as f32) - 0.24).clamp(0.4, 2.0);
+        // Clamp spawn radius to the server's view/simulation distance so raids always work
+        // even when view_distance or simulation_distance is set as low as 2-3 chunks (Paper parity).
+        let max_dist_blocks = world.server.upgrade().map_or(64.0_f32, |s| {
+            let vd = s.advanced_config.networking.java.view_distance.get();
+            let sd = s.advanced_config.networking.java.simulation_distance.get();
+            let min_chunks = vd.min(sd).max(2) as f32;
+            ((min_chunks - 0.75).max(1.0) * 16.0).min(64.0)
+        });
+        let desired_radius = (32.0 * how_far).min(max_dist_blocks);
         let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
 
-        for i in 0..max_tries {
-            let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
-            let spawn_x = self.center.0.x
-                + ((angle.cos() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_z = self.center.0.z
-                + ((angle.sin() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
+        // Try desired radius first, then progressively closer rings if chunks further out are unloaded.
+        let radius_scales: &[f32] = &[1.0, 0.7, 0.45];
+        for &scale in radius_scales {
+            let radius = (desired_radius * scale).max(10.0);
+            for i in 0..max_tries {
+                let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
+                let spawn_x = self.center.0.x
+                    + ((angle.cos() * radius) as i32)
+                    + (rand::random::<i32>().rem_euclid(3) - 1);
+                let spawn_z = self.center.0.z
+                    + ((angle.sin() * radius) as i32)
+                    + (rand::random::<i32>().rem_euclid(3) - 1);
 
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            if !world.level.is_chunk_loaded(&chunk_pos) {
-                continue;
-            }
+                let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
+                if !world.level.is_chunk_loaded(&chunk_pos) {
+                    continue;
+                }
 
-            let surface_y = world.get_top_block(Vector2::new(spawn_x, spawn_z));
-            if (surface_y - self.center.0.y).abs() <= 96 {
-                let feet_pos = BlockPos(Vector3::new(spawn_x, surface_y + 1, spawn_z));
-                let head_pos = BlockPos(Vector3::new(spawn_x, surface_y + 2, spawn_z));
-                let ground_pos = BlockPos(Vector3::new(spawn_x, surface_y, spawn_z));
-                let ground = world.get_block_state(&ground_pos);
-                let feet = world.get_block_state(&feet_pos);
-                let head = world.get_block_state(&head_pos);
-                if !ground.is_air() && !ground.is_liquid() && feet.is_air() && head.is_air() {
-                    return Some(ground_pos);
+                let surface_y = world.get_top_block(Vector2::new(spawn_x, spawn_z));
+                if (surface_y - self.center.0.y).abs() <= 96 {
+                    let feet_pos = BlockPos(Vector3::new(spawn_x, surface_y + 1, spawn_z));
+                    let head_pos = BlockPos(Vector3::new(spawn_x, surface_y + 2, spawn_z));
+                    let ground_pos = BlockPos(Vector3::new(spawn_x, surface_y, spawn_z));
+                    let ground = world.get_block_state(&ground_pos);
+                    let feet = world.get_block_state(&feet_pos);
+                    let head = world.get_block_state(&head_pos);
+                    if !ground.is_air() && !ground.is_liquid() && feet.is_air() && head.is_air() {
+                        return Some(ground_pos);
+                    }
                 }
             }
         }
