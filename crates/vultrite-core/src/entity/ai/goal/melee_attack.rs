@@ -248,9 +248,11 @@ impl Goal for MeleeAttackGoal {
             self.pause_when_mob_idle || mob.has_line_of_sight(target.get_entity());
         let should_update_nav = has_line_of_sight
             && self.update_countdown_ticks <= 0
-            && (self.last_target_position.is_none_or(|last_pos| {
-                current_target_pos.squared_distance_to_vec(&last_pos) >= 1.0
-            }) || mob.get_random().random::<f32>() < 0.05);
+            && ((mob.is_navigator_idle() && !mob.is_in_attack_range(target.as_ref()))
+                || self.last_target_position.is_none_or(|last_pos| {
+                    current_target_pos.squared_distance_to_vec(&last_pos) >= 1.0
+                })
+                || mob.get_random().random::<f32>() < 0.05);
 
         if should_update_nav {
             let mob_pos = mob.get_entity().pos.load();

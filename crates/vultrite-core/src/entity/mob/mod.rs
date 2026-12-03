@@ -1389,7 +1389,20 @@ impl MobEntity {
             self.living_entity.no_action_time.store(0, Relaxed);
         }
 
-        if self.persistence_required.load(Relaxed) || mob.requires_custom_persistence() {
+        if self.persistence_required.load(Relaxed)
+            || mob.requires_custom_persistence()
+            || mob.is_tamed()
+            || mob.as_raider().is_some_and(|r| r.has_active_raid())
+            || matches!(
+                entity.entity_type.id,
+                x if x == EntityType::ENDER_DRAGON.id
+                    || x == EntityType::WITHER.id
+                    || x == EntityType::WARDEN.id
+                    || x == EntityType::ELDER_GUARDIAN.id
+                    || x == EntityType::VILLAGER.id
+                    || x == EntityType::IRON_GOLEM.id
+            )
+        {
             return;
         }
 

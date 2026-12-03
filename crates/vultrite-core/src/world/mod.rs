@@ -1903,8 +1903,8 @@ impl World {
             .filter_map(|entity| {
                 let base = entity.get_entity();
                 let entity_chunk = base.chunk_pos.load();
-                // Paper parity: active raiders always tick while their chunk is loaded,
-                // even at low simulation_distance (e.g. 3) or outside EAR activation range.
+                // Paper parity (`ActivationRange.checkEntityImmunities`):
+                // Active raiders always tick while their chunk is loaded (even at low simulation_distance).
                 let is_active_raider = entity
                     .get_mob()
                     .and_then(|m| m.as_raider())
@@ -1915,9 +1915,46 @@ impl World {
                 if !level_for_entities.is_chunk_loaded(&entity_chunk) {
                     return None;
                 }
+                // Paper parity: bosses, projectiles, TNT, falling blocks, occupied vehicles,
+                // burning/hurt entities, active raiders, and mobs locked onto a target never throttle.
+                let etype_id = base.entity_type.id;
+                let ear_immune = is_active_raider
+                    || base.has_passengers()
+                    || base.has_vehicle()
+                    || base.is_on_fire()
+                    || etype_id == EntityType::ENDER_DRAGON.id
+                    || etype_id == EntityType::WITHER.id
+                    || etype_id == EntityType::WARDEN.id
+                    || etype_id == EntityType::ELDER_GUARDIAN.id
+                    || etype_id == EntityType::TNT.id
+                    || etype_id == EntityType::FALLING_BLOCK.id
+                    || etype_id == EntityType::ARROW.id
+                    || etype_id == EntityType::SPECTRAL_ARROW.id
+                    || etype_id == EntityType::TRIDENT.id
+                    || etype_id == EntityType::ENDER_PEARL.id
+                    || etype_id == EntityType::SPLASH_POTION.id
+                    || etype_id == EntityType::LINGERING_POTION.id
+                    || etype_id == EntityType::FIREBALL.id
+                    || etype_id == EntityType::SMALL_FIREBALL.id
+                    || etype_id == EntityType::DRAGON_FIREBALL.id
+                    || etype_id == EntityType::WITHER_SKULL.id
+                    || etype_id == EntityType::SNOWBALL.id
+                    || etype_id == EntityType::EGG.id
+                    || etype_id == EntityType::WIND_CHARGE.id
+                    || etype_id == EntityType::BREEZE_WIND_CHARGE.id
+                    || etype_id == EntityType::FIREWORK_ROCKET.id
+                    || etype_id == EntityType::EXPERIENCE_BOTTLE.id
+                    || etype_id == EntityType::FISHING_BOBBER.id
+                    || etype_id == EntityType::LLAMA_SPIT.id
+                    || etype_id == EntityType::SHULKER_BULLET.id
+                    || entity.get_mob().is_some_and(|m| m.get_mob_entity().get_target().is_some())
+                    || entity.get_living_entity().is_some_and(|l| {
+                        l.hurt_cooldown.load(std::sync::atomic::Ordering::Relaxed) > 0
+                            || l.dead.load(std::sync::atomic::Ordering::Relaxed)
+                    });
                 // Paper/Spigot-style Entity Activation Range (EAR) + Dynamic AI Throttling (DAB):
                 // Entities far from all players tick at a reduced cadence spread by entity_id.
-                if !is_active_raider
+                if !ear_immune
                     && entity_opt.enabled
                     && !player_positions.is_empty()
                     && inactive_interval > 1

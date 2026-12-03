@@ -1071,6 +1071,30 @@ impl Server {
     pub async fn shutdown(&self) {
         self.management_hub.broadcast_server_stopping();
 
+        // Paper parity: flush operator/whitelist configs and all online player NBT & advancements
+        // before tearing down worlds so no player state or permissions are lost on stop/restart.
+        use crate::data::SaveJSONConfiguration;
+        self.data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save();
+        self.data
+            .whitelist_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save();
+        if let Err(err) = self.player_data_storage.save_all_players(self) {
+            error!("Failed to save player data on shutdown: {err}");
+        }
+        if let Err(err) = self
+            .advancement_manager
+            .save_all_players(&self.get_all_players())
+            .await
+        {
+            error!("Failed to save player advancements on shutdown: {err}");
+        }
+
         server_test_manager::stop_game_tests(self);
         self.game_test_driver.shutdown().await;
 
