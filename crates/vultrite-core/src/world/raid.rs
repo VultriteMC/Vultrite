@@ -631,6 +631,41 @@ impl Raid {
             if self.ticks_active.is_multiple_of(20) {
                 self.update_players(world);
                 self.update_living_raiders(world);
+
+                // Paper / Vanilla parity: if all villagers in the village are dead (or the village
+                // no longer exists), the raid ends in Defeat and surviving raiders celebrate.
+                if self.ticks_active >= 40 {
+                    let center_f64 = self.center.to_f64();
+                    let entities = world.entities.load();
+                    let has_living_villager = entities.iter().any(|e| {
+                        *e.get_entity().entity_type == EntityType::VILLAGER
+                            && e.get_living_entity()
+                                .is_some_and(|l| l.health.load() > 0.0)
+                            && e.get_entity()
+                                .pos
+                                .load()
+                                .squared_distance_to_vec(&center_f64)
+                                <= Self::VALID_RAID_RADIUS_SQR
+                    });
+                    if !has_living_villager {
+                        self.status = RaidStatus::Loss;
+                        self.bossbar.health = 0.0;
+                        self.bossbar.title =
+                            TextComponent::translate("event.minecraft.raid.defeat.full", []);
+                        for raiders in self.group_raider_map.values() {
+                            for &raider_uuid in raiders {
+                                if let Some(e) = world.get_entity_by_uuid(raider_uuid)
+                                    && let Some(mob) = e.get_mob()
+                                    && let Some(raider) = mob.as_raider()
+                                {
+                                    raider.set_celebrating(true);
+                                }
+                            }
+                        }
+                        self.update_bossbar(world);
+                        return;
+                    }
+                }
             }
 
             let raiders_alive = self.get_total_raiders_alive();
