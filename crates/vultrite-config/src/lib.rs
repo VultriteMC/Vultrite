@@ -347,9 +347,9 @@ pub trait LoadConfiguration {
                     |f| f.to_string_lossy().into_owned(),
                 );
                 println!(
-                    "{file_name} changed because values were missing. The missing values were filled with default values."
+                    "{file_name} updated automatically with new configuration options."
                 );
-                match toml::to_string(&merged_config) {
+                match toml::to_string_pretty(&merged_config) {
                     Ok(toml_str) => {
                         if let Err(err) = fs::write(&path, toml_str) {
                             warn!(
@@ -536,5 +536,6 @@ default_level_name = "my-precious-world"
         let on_disk = fs::read_to_string(&path).expect("read config back");
         assert!(on_disk.contains("my-precious-world"), "{on_disk}");
         assert!(on_disk.contains("allow_nether"), "{on_disk}");
+        assert!(on_disk.contains("vultrite_proxy"), "{on_disk}");
     }
 }

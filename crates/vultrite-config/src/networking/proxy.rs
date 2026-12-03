@@ -2,12 +2,17 @@ use serde::{Deserialize, Serialize};
 
 /// Configuration for proxy support.
 ///
-/// Allows integration with proxy servers like `HAProxy`, Velocity, and `BungeeCord`.
+/// Allows integration with proxy servers like **Vultrite Proxy**, `HAProxy`, Velocity, `BungeeCord`, and `Vine`.
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct ProxyConfig {
     /// Whether proxy support is enabled.
+    ///
+    /// Note: Enabling any specific proxy section below (`vultrite_proxy`, `velocity`, `bungeecord`,
+    /// or `vine`) also enforces proxy-only connections automatically.
     pub enabled: bool,
+    /// Configuration for **Vultrite Proxy** integration (HMAC-SHA256 modern forwarding).
+    pub vultrite_proxy: VultriteProxyConfig,
     /// Configuration for `HAProxy` PROXY protocol integration.
     pub haproxy: HAProxyConfig,
     /// Configuration for Velocity proxy integration.
@@ -16,6 +21,28 @@ pub struct ProxyConfig {
     pub bungeecord: BungeeCordConfig,
     /// Configuration for Vine modern proxy integration with Ed25519 authentication.
     pub vine: VineConfig,
+}
+
+impl ProxyConfig {
+    /// Returns `true` if the master switch or any login-forwarding proxy backend is enabled.
+    #[must_use]
+    pub const fn is_any_proxy_active(&self) -> bool {
+        self.enabled
+            || self.vultrite_proxy.enabled
+            || self.velocity.enabled
+            || self.bungeecord.enabled
+            || self.vine.enabled
+    }
+}
+
+/// Configuration for **Vultrite Proxy** integration (Velocity Modern Forwarding HMAC-SHA256).
+#[derive(Deserialize, Serialize, Default, Clone)]
+#[serde(default)]
+pub struct VultriteProxyConfig {
+    /// Whether Vultrite Proxy forwarding is enabled. Direct connections will be rejected.
+    pub enabled: bool,
+    /// Shared secret matching `forwarding_secret` in Vultrite Proxy's `proxy.toml`.
+    pub secret: String,
 }
 
 /// Configuration for `HAProxy` PROXY protocol integration.

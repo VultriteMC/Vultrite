@@ -36,13 +36,16 @@ impl PendingConnection {
         }
 
         let proxy = &server.advanced_config.networking.proxy;
-        if proxy.enabled && proxy.vine.enabled {
-            vine::vine_login(self).await;
-            None
-        } else if proxy.enabled && proxy.velocity.enabled {
+        if proxy.vultrite_proxy.enabled {
             velocity::velocity_login(self).await;
             None
-        } else if proxy.enabled && proxy.bungeecord.enabled {
+        } else if proxy.vine.enabled {
+            vine::vine_login(self).await;
+            None
+        } else if proxy.velocity.enabled {
+            velocity::velocity_login(self).await;
+            None
+        } else if proxy.bungeecord.enabled {
             match bungeecord::bungeecord_login(
                 &self.address,
                 &self.server_address,
@@ -58,6 +61,12 @@ impl PendingConnection {
                     Some(PacketHandlerResult::Stop)
                 }
             }
+        } else if proxy.enabled {
+            self.kick(TextComponent::text(
+                "Proxy mode is enabled in vultrite.toml, but no proxy type (vultrite_proxy, velocity, bungeecord, vine) is enabled.",
+            ))
+            .await;
+            Some(PacketHandlerResult::Stop)
         } else {
             let id = if server.advanced_config.networking.java.online_mode {
                 login_start.uuid

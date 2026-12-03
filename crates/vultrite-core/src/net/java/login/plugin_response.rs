@@ -11,10 +11,38 @@ impl PendingConnection {
         let proxy_config = &server.advanced_config.networking.proxy;
         // The request side is gated on this too, so forwarding must not stay
         // reachable through an unsolicited response while proxy mode is off.
-        if !proxy_config.enabled {
+        if !proxy_config.is_any_proxy_active() {
             return None;
         }
-        if proxy_config.vine.enabled {
+        if proxy_config.vultrite_proxy.enabled {
+            let vp_vel_cfg = vultrite_config::networking::proxy::VelocityConfig {
+                enabled: true,
+                secret: proxy_config.vultrite_proxy.secret.clone(),
+            };
+            match velocity::receive_velocity_plugin_response(
+                self.address.port(),
+                &vp_vel_cfg,
+                plugin_response,
+                &mut self.velocity_message_id,
+            ) {
+                Ok((profile, new_address)) => {
+                    self.gameprofile = Some(profile.clone());
+                    self.address = new_address;
+                    if !Self::evict_previous_session(server, &profile).await {
+                        self.kick(TextComponent::text(
+                            "Your previous session is still closing, please try again",
+                        ))
+                        .await;
+                        return Some(PacketHandlerResult::Stop);
+                    }
+                    self.finish_login(server, &profile).await
+                }
+                Err(error) => {
+                    self.kick(TextComponent::text(error.to_string())).await;
+                    Some(PacketHandlerResult::Stop)
+                }
+            }
+        } else if proxy_config.vine.enabled {
             let expected_challenge = self.vine_challenge.take();
             match vine::receive_vine_plugin_response(
                 self.address.port(),
