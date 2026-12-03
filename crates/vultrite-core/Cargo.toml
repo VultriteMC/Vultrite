@@ -66,6 +66,7 @@ hex.workspace = true
 
 # authentication
 reqwest = { workspace = true, features = ["json"] }
+toml.workspace = true
 rustls.workspace = true
 
 sha1.workspace = true

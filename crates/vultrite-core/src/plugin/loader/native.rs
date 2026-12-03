@@ -143,6 +143,8 @@ pub struct ServerPluginHostApi {
         msg_len: usize,
     ),
     pub register_callbacks: extern "C" fn(ctx: *const c_void, callbacks: ServerPluginCallbacks),
+    pub get_player_locale:
+        extern "C" fn(player: *const c_void, out_buf: *mut u8, out_cap: usize) -> usize,
 }
 
 // SAFETY: Host API pointers are static function pointers + opaque Context pointer managed by server.
@@ -168,6 +170,24 @@ extern "C" fn host_get_data_folder(ctx: *const c_void, out_buf: *mut u8, out_cap
     let folder = ctx.get_data_folder();
     let s = folder.to_string_lossy();
     let bytes = s.as_bytes();
+    let n = bytes.len().min(out_cap);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
+    }
+    n
+}
+
+extern "C" fn host_get_player_locale(
+    player: *const c_void,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> usize {
+    if player.is_null() || out_buf.is_null() || out_cap == 0 {
+        return 0;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    let locale = player.config.load().locale.clone();
+    let bytes = locale.as_bytes();
     let n = bytes.len().min(out_cap);
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
@@ -444,6 +464,7 @@ impl Plugin for NativeCAbiPlugin {
                 kick_player: host_kick_player,
                 kick_player_by_uuid: host_kick_player_by_uuid,
                 register_callbacks: host_register_callbacks,
+                get_player_locale: host_get_player_locale,
             };
             let code = init_fn(api);
             if code == 0 {

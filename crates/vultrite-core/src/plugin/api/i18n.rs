@@ -1,0 +1,907 @@
+//! Optional automatic translation (`i18n`) API for Vultrite Server plugins.
+//!
+//! Mirrors the pluggable [`super::db`] design:
+//! - Completely **optional**: plugins only opt in by calling [`super::Context::open_i18n`]
+//!   or [`Translator::open`], and admins can toggle `enabled = false` in config.
+//! - **Zero-key automatic mode** (`tr_text` / `tr_text_args`): just pass your plain English
+//!   (or `fallback_locale`) text plus the player's Minecraft client locale (e.g. `"pt_br"`),
+//!   and it automatically translates via the configured HTTP provider (`google`, `mymemory`,
+//!   `libretranslate`, `deepl`, or a custom [`TranslationProvider`]) and caches the result
+//!   in memory and on disk (`<data_dir>/<directory>/<locale>.toml`) so each phrase is
+//!   translated only once per language!
+//! - Also supports key-based `.toml` and `.json` message catalogs (`tr` / `tr_args`).
+//! - Protects `{placeholders}` and `/commands` (e.g. `/register`, `/login`) from being mangled
+//!   during automatic translation.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use thiserror::Error;
+use tracing::warn;
+
+/// Errors returned by the plugin i18n / auto-translation subsystem.
+#[derive(Debug, Error)]
+pub enum I18nError {
+    /// Underlying filesystem error while loading or saving locale files.
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    /// Locale file failed to parse as TOML or JSON.
+    #[error("Failed to parse locale file '{path}': {reason}")]
+    Parse { path: String, reason: String },
+    /// Configured automatic translation provider is not registered or failed.
+    #[error("Translation provider '{provider}' error: {reason}")]
+    Provider { provider: String, reason: String },
+}
+
+/// Configured automatic translation provider kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslationProviderKind {
+    /// Disabled: only use local translation files and fallbacks.
+    #[default]
+    None,
+    /// Built-in Google Translate free endpoint (`translate.googleapis.com`, no API key needed).
+    Google,
+    /// Built-in MyMemory free endpoint (`api.mymemory.translated.net`, no API key needed).
+    MyMemory,
+    /// LibreTranslate-compatible HTTP endpoint (`https://libretranslate.com/translate` or self-hosted).
+    LibreTranslate,
+    /// DeepL API endpoint (`https://api-free.deepl.com/v2/translate`).
+    DeepL,
+    /// Custom provider registered programmatically via [`Translator::with_provider`].
+    Custom,
+}
+
+/// Optional plugin-level i18n configuration (embeddable in any plugin's `config.toml`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct I18nConfig {
+    /// Master toggle. When `false`, [`Translator::tr`] and [`Translator::tr_text`] return the original text.
+    pub enabled: bool,
+    /// Default locale used when no player locale is provided (e.g. `"en_us"`, `"pt_br"`).
+    pub default_locale: String,
+    /// Source/fallback locale of the plugin's built-in strings (usually `"en_us"`).
+    pub fallback_locale: String,
+    /// Whether to automatically use the Minecraft client's reported locale.
+    pub auto_detect_player_locale: bool,
+    /// Subdirectory inside the plugin data folder storing locale cache/override files (default: `"lang"`).
+    pub directory: String,
+    /// When `true`, missing strings are automatically translated into the player's Minecraft locale
+    /// and cached to `<directory>/<locale>.toml`.
+    pub auto_translate: bool,
+    /// Automatic translation provider selection (`"google"`, `"mymemory"`, `"libretranslate"`, `"deepl"`, `"none"`).
+    pub provider: TranslationProviderKind,
+    /// Optional custom HTTP endpoint for `libretranslate` / `deepl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Optional API key for `libretranslate` / `deepl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// HTTP timeout in milliseconds for automatic translation calls (default: `3000`).
+    pub timeout_ms: u64,
+}
+
+impl Default for I18nConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            default_locale: "en_us".to_string(),
+            fallback_locale: "en_us".to_string(),
+            auto_detect_player_locale: true,
+            directory: "lang".to_string(),
+            auto_translate: false,
+            provider: TranslationProviderKind::None,
+            endpoint: None,
+            api_key: None,
+            timeout_ms: 3000,
+        }
+    }
+}
+
+/// Pluggable automatic translation backend trait (mirrors `DatabaseBackend`).
+pub trait TranslationProvider: Send + Sync {
+    /// Human-readable provider identifier (e.g. `"none"`, `"google"`, `"mymemory"`, `"libretranslate"`, `"deepl"`).
+    fn provider_name(&self) -> &'static str;
+
+    /// Translate `text` from `source_lang` (ISO-639-1, e.g. `"en"`) to `target_lang` (e.g. `"pt"`).
+    fn translate(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Result<String, I18nError>;
+}
+
+/// Built-in no-op provider used when `auto_translate = false` or `provider = "none"`.
+#[derive(Debug, Default)]
+pub struct NoopTranslationProvider;
+
+impl TranslationProvider for NoopTranslationProvider {
+    fn provider_name(&self) -> &'static str {
+        "none"
+    }
+
+    fn translate(
+        &self,
+        text: &str,
+        _source_lang: &str,
+        _target_lang: &str,
+    ) -> Result<String, I18nError> {
+        Ok(text.to_string())
+    }
+}
+
+/// Built-in HTTP translation provider supporting Google Translate, MyMemory,
+/// LibreTranslate, and DeepL with strict timeouts and safe fallback.
+pub struct HttpTranslationProvider {
+    kind: TranslationProviderKind,
+    endpoint: Option<String>,
+    api_key: Option<String>,
+    timeout: Duration,
+}
+
+impl HttpTranslationProvider {
+    /// Creates a new HTTP translation provider from [`I18nConfig`].
+    #[must_use]
+    pub fn from_config(config: &I18nConfig) -> Self {
+        Self {
+            kind: config.provider,
+            endpoint: config.endpoint.clone(),
+            api_key: config.api_key.clone(),
+            timeout: Duration::from_millis(config.timeout_ms.clamp(500, 15_000)),
+        }
+    }
+
+    async fn translate_async(
+        kind: TranslationProviderKind,
+        endpoint: Option<String>,
+        api_key: Option<String>,
+        timeout: Duration,
+        text: String,
+        source_lang: String,
+        target_lang: String,
+    ) -> Result<String, I18nError> {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|e| I18nError::Provider {
+                provider: "http".to_string(),
+                reason: e.to_string(),
+            })?;
+
+        match kind {
+            TranslationProviderKind::Google => {
+                let url = format!(
+                    "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
+                    url_encode(&source_lang),
+                    url_encode(&target_lang),
+                    url_encode(&text),
+                );
+                let val: serde_json::Value = client
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "google".to_string(),
+                        reason: e.to_string(),
+                    })?
+                    .json()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "google".to_string(),
+                        reason: e.to_string(),
+                    })?;
+                let mut out = String::new();
+                if let Some(segments) = val.get(0).and_then(serde_json::Value::as_array) {
+                    for seg in segments {
+                        if let Some(piece) = seg.get(0).and_then(serde_json::Value::as_str) {
+                            out.push_str(piece);
+                        }
+                    }
+                }
+                if out.is_empty() {
+                    return Err(I18nError::Provider {
+                        provider: "google".to_string(),
+                        reason: "empty translation response".to_string(),
+                    });
+                }
+                Ok(out)
+            }
+            TranslationProviderKind::MyMemory => {
+                let langpair = format!("{source_lang}|{target_lang}");
+                let url = format!(
+                    "https://api.mymemory.translated.net/get?q={}&langpair={}",
+                    url_encode(&text),
+                    url_encode(&langpair),
+                );
+                let val: serde_json::Value = client
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "mymemory".to_string(),
+                        reason: e.to_string(),
+                    })?
+                    .json()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "mymemory".to_string(),
+                        reason: e.to_string(),
+                    })?;
+                val.get("responseData")
+                    .and_then(|d| d.get("translatedText"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .ok_or_else(|| I18nError::Provider {
+                        provider: "mymemory".to_string(),
+                        reason: "missing responseData.translatedText".to_string(),
+                    })
+            }
+            TranslationProviderKind::LibreTranslate => {
+                let url = endpoint
+                    .as_deref()
+                    .unwrap_or("https://libretranslate.com/translate");
+                let mut body = serde_json::json!({
+                    "q": text,
+                    "source": source_lang,
+                    "target": target_lang,
+                    "format": "text"
+                });
+                if let Some(key) = api_key
+                    && !key.is_empty()
+                {
+                    body["api_key"] = serde_json::Value::String(key);
+                }
+                let val: serde_json::Value = client
+                    .post(url)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "libretranslate".to_string(),
+                        reason: e.to_string(),
+                    })?
+                    .json()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "libretranslate".to_string(),
+                        reason: e.to_string(),
+                    })?;
+                val.get("translatedText")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .ok_or_else(|| I18nError::Provider {
+                        provider: "libretranslate".to_string(),
+                        reason: "missing translatedText".to_string(),
+                    })
+            }
+            TranslationProviderKind::DeepL => {
+                let url = endpoint
+                    .as_deref()
+                    .unwrap_or("https://api-free.deepl.com/v2/translate");
+                let key = api_key
+                    .as_deref()
+                    .filter(|k| !k.is_empty())
+                    .ok_or_else(|| I18nError::Provider {
+                        provider: "deepl".to_string(),
+                        reason: "DeepL requires api_key".to_string(),
+                    })?;
+                let body = serde_json::json!({
+                    "text": [text],
+                    "source_lang": source_lang.to_ascii_uppercase(),
+                    "target_lang": target_lang.to_ascii_uppercase(),
+                });
+                let val: serde_json::Value = client
+                    .post(url)
+                    .header("Authorization", format!("DeepL-Auth-Key {key}"))
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "deepl".to_string(),
+                        reason: e.to_string(),
+                    })?
+                    .json()
+                    .await
+                    .map_err(|e| I18nError::Provider {
+                        provider: "deepl".to_string(),
+                        reason: e.to_string(),
+                    })?;
+                val.get("translations")
+                    .and_then(|t| t.get(0))
+                    .and_then(|t| t.get("text"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .ok_or_else(|| I18nError::Provider {
+                        provider: "deepl".to_string(),
+                        reason: "missing translations[0].text".to_string(),
+                    })
+            }
+            TranslationProviderKind::None | TranslationProviderKind::Custom => Ok(text),
+        }
+    }
+}
+
+impl TranslationProvider for HttpTranslationProvider {
+    fn provider_name(&self) -> &'static str {
+        match self.kind {
+            TranslationProviderKind::None => "none",
+            TranslationProviderKind::Google => "google",
+            TranslationProviderKind::MyMemory => "mymemory",
+            TranslationProviderKind::LibreTranslate => "libretranslate",
+            TranslationProviderKind::DeepL => "deepl",
+            TranslationProviderKind::Custom => "custom",
+        }
+    }
+
+    fn translate(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Result<String, I18nError> {
+        let kind = self.kind;
+        let endpoint = self.endpoint.clone();
+        let api_key = self.api_key.clone();
+        let timeout = self.timeout;
+        let owned_text = text.to_string();
+        let owned_src = source_lang.to_string();
+        let owned_dst = target_lang.to_string();
+
+        // Execute on a dedicated short-lived thread so calling from inside an async Tokio
+        // worker never panics (only runs on first-time cache miss per phrase/locale).
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(I18nError::Io)?;
+            rt.block_on(Self::translate_async(
+                kind, endpoint, api_key, timeout, owned_text, owned_src, owned_dst,
+            ))
+        })
+        .join()
+        .map_err(|_| I18nError::Provider {
+            provider: self.provider_name().to_string(),
+            reason: "translation worker thread panicked".to_string(),
+        })?
+    }
+}
+
+/// Thread-safe plugin translator handle with catalog loading, fallback resolution,
+/// placeholder & `/command` protection, and automatic translation + disk caching.
+#[derive(Clone)]
+pub struct Translator {
+    config: I18nConfig,
+    lang_dir: PathBuf,
+    catalogs: Arc<RwLock<HashMap<String, BTreeMap<String, String>>>>,
+    provider: Arc<dyn TranslationProvider>,
+}
+
+impl Translator {
+    /// Opens a translator using [`I18nConfig`] inside `data_dir`.
+    /// Automatically wires [`HttpTranslationProvider`] when `enabled && auto_translate` and a
+    /// built-in provider (`google`, `mymemory`, `libretranslate`, `deepl`) is selected.
+    pub fn open(config: &I18nConfig, data_dir: &Path) -> Result<Self, I18nError> {
+        let provider: Arc<dyn TranslationProvider> = if config.enabled
+            && config.auto_translate
+            && matches!(
+                config.provider,
+                TranslationProviderKind::Google
+                    | TranslationProviderKind::MyMemory
+                    | TranslationProviderKind::LibreTranslate
+                    | TranslationProviderKind::DeepL
+            ) {
+            Arc::new(HttpTranslationProvider::from_config(config))
+        } else {
+            Arc::new(NoopTranslationProvider)
+        };
+        Self::with_provider(config, data_dir, provider)
+    }
+
+    /// Opens a translator with a custom [`TranslationProvider`] backend.
+    pub fn with_provider(
+        config: &I18nConfig,
+        data_dir: &Path,
+        provider: Arc<dyn TranslationProvider>,
+    ) -> Result<Self, I18nError> {
+        let mut normalized = config.clone();
+        normalized.default_locale = normalize_locale(&normalized.default_locale);
+        normalized.fallback_locale = normalize_locale(&normalized.fallback_locale);
+        if normalized.default_locale.is_empty() {
+            normalized.default_locale = "en_us".to_string();
+        }
+        if normalized.fallback_locale.is_empty() {
+            normalized
+                .fallback_locale
+                .clone_from(&normalized.default_locale);
+        }
+
+        let lang_dir = data_dir.join(&normalized.directory);
+        let translator = Self {
+            config: normalized,
+            lang_dir,
+            catalogs: Arc::new(RwLock::new(HashMap::new())),
+            provider,
+        };
+
+        if translator.config.enabled {
+            fs::create_dir_all(&translator.lang_dir)?;
+            translator.reload()?;
+        }
+
+        Ok(translator)
+    }
+
+    /// Returns whether i18n is enabled in configuration.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// Returns the normalized default locale (e.g. `"en_us"`).
+    #[must_use]
+    pub fn default_locale(&self) -> &str {
+        &self.config.default_locale
+    }
+
+    /// Returns the normalized fallback locale (e.g. `"en_us"`).
+    #[must_use]
+    pub fn fallback_locale(&self) -> &str {
+        &self.config.fallback_locale
+    }
+
+    /// Returns the active translation provider name.
+    #[must_use]
+    pub fn provider_name(&self) -> &'static str {
+        self.provider.provider_name()
+    }
+
+    /// Returns the read-only i18n configuration.
+    #[must_use]
+    pub const fn config(&self) -> &I18nConfig {
+        &self.config
+    }
+
+    /// Registers default messages for `locale`. Any missing keys are inserted in memory and
+    /// written to `<lang_dir>/<locale>.toml` when `enabled = true` so admins can customize them.
+    pub fn register_defaults(
+        &self,
+        locale: &str,
+        entries: &[(&str, &str)],
+    ) -> Result<(), I18nError> {
+        let loc = normalize_locale(locale);
+        let mut changed = false;
+
+        let snapshot = {
+            let mut catalogs = self
+                .catalogs
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let table = catalogs.entry(loc.clone()).or_default();
+            for (k, v) in entries {
+                if !table.contains_key(*k) {
+                    table.insert((*k).to_string(), (*v).to_string());
+                    changed = true;
+                }
+            }
+            if changed && self.config.enabled {
+                Some(table.clone())
+            } else {
+                None
+            }
+        };
+
+        if let Some(table) = snapshot {
+            self.save_locale_file(&loc, &table)?;
+        }
+        Ok(())
+    }
+
+    /// Reloads all `.toml` and `.json` locale files from `lang_dir`.
+    pub fn reload(&self) -> Result<(), I18nError> {
+        if !self.lang_dir.exists() {
+            return Ok(());
+        }
+
+        let mut loaded: HashMap<String, BTreeMap<String, String>> = HashMap::new();
+        for entry in fs::read_dir(&self.lang_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let raw = fs::read_to_string(&path)?;
+            let parsed: BTreeMap<String, String> = match ext.as_str() {
+                "toml" => toml::from_str(&raw).map_err(|e| I18nError::Parse {
+                    path: path.display().to_string(),
+                    reason: e.to_string(),
+                })?,
+                "json" => serde_json::from_str(&raw).map_err(|e| I18nError::Parse {
+                    path: path.display().to_string(),
+                    reason: e.to_string(),
+                })?,
+                _ => continue,
+            };
+
+            let loc = normalize_locale(stem);
+            loaded.entry(loc).or_default().extend(parsed);
+        }
+
+        let mut catalogs = self
+            .catalogs
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (loc, entries) in loaded {
+            catalogs.entry(loc).or_default().extend(entries);
+        }
+        Ok(())
+    }
+
+    /// Lists all currently loaded locale codes.
+    #[must_use]
+    pub fn available_locales(&self) -> Vec<String> {
+        let catalogs = self
+            .catalogs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut keys: Vec<String> = catalogs.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// **Zero-key automatic translation**: pass plain text directly (e.g. `"WELCOME!"`) and the
+    /// player's Minecraft client locale (e.g. `Some("pt_br")`).
+    #[must_use]
+    pub fn tr_text(&self, locale: Option<&str>, text: &str) -> String {
+        if !self.config.enabled || text.is_empty() {
+            return text.to_string();
+        }
+        let requested = self.resolve_locale(locale);
+
+        if let Some(found) = self.lookup_locale(&requested, text) {
+            return found;
+        }
+
+        let src_lang = base_language(&self.config.fallback_locale);
+        let dst_lang = base_language(&requested);
+        if src_lang == dst_lang {
+            return text.to_string();
+        }
+
+        if self.config.auto_translate && self.provider.provider_name() != "none" {
+            match self.auto_translate_preserving_tokens(text, src_lang, dst_lang) {
+                Ok(translated) => {
+                    self.cache_and_persist(&requested, text, &translated);
+                    return translated;
+                }
+                Err(err) => {
+                    warn!(
+                        locale = %requested,
+                        error = %err,
+                        "Auto-translation failed; returning original text"
+                    );
+                }
+            }
+        }
+
+        text.to_string()
+    }
+
+    /// Zero-key automatic translation with `{name}` placeholder replacement.
+    #[must_use]
+    pub fn tr_text_args(&self, locale: Option<&str>, text: &str, args: &[(&str, &str)]) -> String {
+        let mut translated = self.tr_text(locale, text);
+        for (name, value) in args {
+            let token = format!("{{{name}}}");
+            translated = translated.replace(&token, value);
+        }
+        translated
+    }
+
+    /// Translates `key` for `locale` (or `default_locale` when `None` or auto-detect is off).
+    #[must_use]
+    pub fn tr(&self, locale: Option<&str>, key: &str) -> String {
+        let requested = self.resolve_locale(locale);
+
+        if let Some(found) = self.lookup_locale(&requested, key) {
+            return found;
+        }
+
+        let fallback_text = self.lookup_locale(&self.config.fallback_locale, key);
+
+        if self.config.enabled
+            && self.config.auto_translate
+            && self.provider.provider_name() != "none"
+            && requested != self.config.fallback_locale
+            && let Some(ref source_text) = fallback_text
+        {
+            let src_lang = base_language(&self.config.fallback_locale);
+            let dst_lang = base_language(&requested);
+            if src_lang != dst_lang {
+                match self.auto_translate_preserving_tokens(source_text, src_lang, dst_lang) {
+                    Ok(translated) => {
+                        self.cache_and_persist(&requested, key, &translated);
+                        return translated;
+                    }
+                    Err(err) => {
+                        warn!(
+                            locale = %requested,
+                            key = %key,
+                            error = %err,
+                            "Auto-translation failed; falling back to default catalog"
+                        );
+                    }
+                }
+            }
+        }
+
+        fallback_text.unwrap_or_else(|| key.to_string())
+    }
+
+    /// Translates `key` using the configured default locale.
+    #[must_use]
+    pub fn tr_default(&self, key: &str) -> String {
+        self.tr(None, key)
+    }
+
+    /// Translates `key` for `locale` and replaces `{name}` placeholders from `args`.
+    #[must_use]
+    pub fn tr_args(&self, locale: Option<&str>, key: &str, args: &[(&str, &str)]) -> String {
+        let mut text = self.tr(locale, key);
+        for (name, value) in args {
+            let token = format!("{{{name}}}");
+            text = text.replace(&token, value);
+        }
+        text
+    }
+
+    fn resolve_locale(&self, locale: Option<&str>) -> String {
+        if self.config.enabled && self.config.auto_detect_player_locale {
+            locale
+                .map(normalize_locale)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.config.default_locale.clone())
+        } else {
+            self.config.default_locale.clone()
+        }
+    }
+
+    fn lookup_locale(&self, locale: &str, key: &str) -> Option<String> {
+        let catalogs = self
+            .catalogs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(val) = catalogs.get(locale).and_then(|m| m.get(key)) {
+            return Some(val.clone());
+        }
+        let base = base_language(locale);
+        if base != locale
+            && let Some(val) = catalogs.get(base).and_then(|m| m.get(key))
+        {
+            return Some(val.clone());
+        }
+        None
+    }
+
+    fn auto_translate_preserving_tokens(
+        &self,
+        text: &str,
+        src_lang: &str,
+        dst_lang: &str,
+    ) -> Result<String, I18nError> {
+        let (masked, tokens) = mask_protected_tokens(text);
+        let mut translated = self.provider.translate(&masked, src_lang, dst_lang)?;
+        for (idx, original) in tokens.into_iter().enumerate() {
+            let sentinel = format!("VPH{idx}X");
+            translated = translated.replace(&sentinel, &original);
+        }
+        Ok(translated)
+    }
+
+    fn cache_and_persist(&self, locale: &str, key: &str, value: &str) {
+        let snapshot = {
+            let mut catalogs = self
+                .catalogs
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let table = catalogs.entry(locale.to_string()).or_default();
+            table.insert(key.to_string(), value.to_string());
+            table.clone()
+        };
+        if let Err(err) = self.save_locale_file(locale, &snapshot) {
+            warn!(locale = %locale, error = %err, "Failed to persist auto-translated locale file");
+        }
+    }
+
+    fn save_locale_file(
+        &self,
+        locale: &str,
+        table: &BTreeMap<String, String>,
+    ) -> Result<(), I18nError> {
+        fs::create_dir_all(&self.lang_dir)?;
+        let path = self.lang_dir.join(format!("{locale}.toml"));
+        let serialized = toml::to_string_pretty(table).map_err(|e| I18nError::Parse {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        fs::write(path, serialized)?;
+        Ok(())
+    }
+}
+
+/// Normalizes Minecraft / BCP-47 locale identifiers (e.g. `"pt-BR"` -> `"pt_br"`).
+#[must_use]
+pub fn normalize_locale(locale: &str) -> String {
+    locale.trim().replace('-', "_").to_ascii_lowercase()
+}
+
+/// Extracts the base ISO-639-1 language code from a normalized locale (`"pt_br"` -> `"pt"`).
+#[must_use]
+pub fn base_language(locale: &str) -> &str {
+    locale.split('_').next().unwrap_or(locale)
+}
+
+/// Masks `{placeholders}` and Minecraft `/commands` (like `/register`, `/login`) so machine
+/// translation providers never translate command names or template variables.
+fn mask_protected_tokens(input: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(input.len());
+    let mut tokens = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'{'
+            && let Some(rel_end) = input[i + 1..].find('}')
+        {
+            let end = i + 1 + rel_end;
+            let inner = &input[i + 1..end];
+            if !inner.is_empty()
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            {
+                let idx = tokens.len();
+                tokens.push(input[i..=end].to_string());
+                let _ = write!(out, "VPH{idx}X");
+                i = end + 1;
+                continue;
+            }
+        }
+
+        if bytes[i] == b'/' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let mut end = i + 1;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            if end > i + 1 {
+                let idx = tokens.len();
+                tokens.push(input[i..end].to_string());
+                let _ = write!(out, "VPH{idx}X");
+                i = end;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (out, tokens)
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use uuid::Uuid;
+
+    struct MockProvider {
+        calls: AtomicUsize,
+    }
+
+    impl TranslationProvider for MockProvider {
+        fn provider_name(&self) -> &'static str {
+            "mock"
+        }
+
+        fn translate(
+            &self,
+            text: &str,
+            source_lang: &str,
+            target_lang: &str,
+        ) -> Result<String, I18nError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("[{source_lang}->{target_lang}] {text}"))
+        }
+    }
+
+    #[test]
+    fn disabled_i18n_returns_original_text_without_touching_disk() {
+        let dir = std::env::temp_dir().join(format!("vultrite-srv-i18n-off-{}", Uuid::new_v4()));
+        let cfg = I18nConfig::default();
+        assert!(!cfg.enabled);
+
+        let tr = Translator::open(&cfg, &dir).expect("open disabled translator");
+        assert!(!dir.join("lang").exists());
+        assert_eq!(
+            tr.tr_text_args(Some("pt_BR"), "Hello {player}!", &[("player", "Kaua")]),
+            "Hello Kaua!"
+        );
+    }
+
+    #[test]
+    fn tr_text_auto_translates_protects_commands_and_placeholders_and_caches() {
+        let dir = std::env::temp_dir().join(format!("vultrite-srv-i18n-auto-{}", Uuid::new_v4()));
+        let cfg = I18nConfig {
+            enabled: true,
+            default_locale: "en_us".to_string(),
+            fallback_locale: "en_us".to_string(),
+            auto_detect_player_locale: true,
+            directory: "lang".to_string(),
+            auto_translate: true,
+            provider: TranslationProviderKind::Custom,
+            endpoint: None,
+            api_key: None,
+            timeout_ms: 3000,
+        };
+        let provider = Arc::new(MockProvider {
+            calls: AtomicUsize::new(0),
+        });
+        let tr = Translator::with_provider(&cfg, &dir, provider.clone()).expect("open translator");
+
+        let first = tr.tr_text_args(
+            Some("pt-BR"),
+            "Type /register for {player}",
+            &[("player", "Kaua")],
+        );
+        assert_eq!(first, "[en->pt] Type /register for Kaua");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+        let second = tr.tr_text_args(
+            Some("pt_br"),
+            "Type /register for {player}",
+            &[("player", "Steve")],
+        );
+        assert_eq!(second, "[en->pt] Type /register for Steve");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+        assert!(dir.join("lang").join("pt_br.toml").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

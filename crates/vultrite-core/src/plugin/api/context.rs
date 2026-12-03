@@ -124,6 +124,25 @@ impl Context {
         super::db::Database::connect(config, &folder)
     }
 
+    /// Opens an optional plugin translator configured via [`super::i18n::I18nConfig`].
+    pub fn open_i18n(
+        &self,
+        config: &super::i18n::I18nConfig,
+    ) -> Result<super::i18n::Translator, super::i18n::I18nError> {
+        let folder = self.get_data_folder();
+        super::i18n::Translator::open(config, &folder)
+    }
+
+    /// Opens an optional plugin translator with a custom [`super::i18n::TranslationProvider`] backend.
+    pub fn open_i18n_with_provider(
+        &self,
+        config: &super::i18n::I18nConfig,
+        provider: Arc<dyn super::i18n::TranslationProvider>,
+    ) -> Result<super::i18n::Translator, super::i18n::I18nError> {
+        let folder = self.get_data_folder();
+        super::i18n::Translator::with_provider(config, &folder, provider)
+    }
+
     /// Retrieves the data folder path for the plugin, creating it if it does not exist.
     ///
     /// # Returns
