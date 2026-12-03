@@ -92,16 +92,23 @@ pub struct I18nConfig {
     /// they return the fallback immediately and populate the cache asynchronously in the background.
     #[serde(default)]
     pub block_on_cache_miss: bool,
+    /// When `true` (default), `/commands` inside messages (e.g. `/register`, `/login`) are also
+    /// translated into the player's language; set `false` to keep command names untouched.
+    #[serde(default = "default_true")]
+    pub translate_commands: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// All base languages supported by Minecraft clients (covers 100% of regional variants like
 /// `pt_br`/`pt_pt` -> `pt`, `es_es`/`es_mx`/`es_ar` -> `es`, `fr_fr`/`fr_ca` -> `fr`, etc.).
 pub const ALL_MINECRAFT_LOCALES: &[&str] = &[
-    "af", "ar", "az", "be", "bg", "bn", "bs", "ca", "cs", "cy", "da", "de",
-    "el", "es", "et", "eu", "fa", "fi", "fil", "fr", "ga", "gl", "he", "hi",
-    "hr", "hu", "hy", "id", "is", "it", "ja", "ka", "kk", "kn", "ko", "lt",
-    "lv", "mk", "mn", "ms", "mt", "nl", "no", "pl", "pt", "ro", "ru", "sk",
-    "sl", "sq", "sr", "sv", "ta", "th", "tr", "uk", "vi", "zh_cn", "zh_tw",
+    "pt", "es", "fr", "de", "it", "ru", "ja", "ko", "zh_cn", "zh_tw", "pl", "nl", "tr", "id",
+    "ar", "uk", "hi", "vi", "th", "sv", "no", "da", "fi", "cs", "hu", "ro", "el", "he", "bg",
+    "hr", "sk", "sr", "ca", "fil", "ms", "af", "az", "be", "bn", "bs", "cy", "et", "eu", "fa",
+    "ga", "gl", "hy", "is", "ka", "kk", "kn", "lt", "lv", "mk", "mn", "mt", "sl", "sq", "ta",
 ];
 
 fn default_preload_locales() -> Vec<String> {
@@ -146,6 +153,7 @@ impl Default for I18nConfig {
             timeout_ms: 3000,
             preload_locales: default_preload_locales(),
             block_on_cache_miss: false,
+            translate_commands: true,
         }
     }
 }
@@ -688,7 +696,8 @@ impl Translator {
                 let mut masked_lines = Vec::with_capacity(chunk.len());
                 let mut token_lists = Vec::with_capacity(chunk.len());
                 for line in chunk {
-                    let (masked, tokens) = mask_protected_tokens(line);
+                    let (masked, tokens) =
+                        mask_protected_tokens(line, !self.config.translate_commands);
                     masked_lines.push(masked.replace('\n', " "));
                     token_lists.push(tokens);
                 }
@@ -908,7 +917,7 @@ impl Translator {
         src_lang: &str,
         dst_lang: &str,
     ) -> Result<String, I18nError> {
-        let (masked, tokens) = mask_protected_tokens(text);
+        let (masked, tokens) = mask_protected_tokens(text, !self.config.translate_commands);
         let translated = self.provider.translate(&masked, src_lang, dst_lang)?;
         Ok(restore_protected_tokens(&translated, tokens))
     }
@@ -973,9 +982,8 @@ pub fn base_language(locale: &str) -> &str {
     locale.split('_').next().unwrap_or(locale)
 }
 
-/// Masks `{placeholders}` and Minecraft `/commands` (like `/register`, `/login`) so machine
-/// translation providers never translate command names or template variables.
-fn mask_protected_tokens(input: &str) -> (String, Vec<String>) {
+/// Masks `{placeholders}` and optionally Minecraft `/commands` (when `protect_commands` is true).
+fn mask_protected_tokens(input: &str, protect_commands: bool) -> (String, Vec<String>) {
     let mut out = String::with_capacity(input.len());
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
@@ -1000,7 +1008,7 @@ fn mask_protected_tokens(input: &str) -> (String, Vec<String>) {
             }
         }
 
-        if bytes[i] == b'/' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+        if protect_commands && bytes[i] == b'/' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
             let mut end = i + 1;
             while end < bytes.len()
                 && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
@@ -1106,6 +1114,7 @@ mod tests {
             timeout_ms: 3000,
             preload_locales: vec!["pt_br".to_string()],
             block_on_cache_miss: true,
+            translate_commands: false,
         };
         let provider = Arc::new(MockProvider {
             calls: AtomicUsize::new(0),
