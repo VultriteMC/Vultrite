@@ -10,6 +10,7 @@ use vultrite_data::potion::Effect;
 use vultrite_data::sound::Sound;
 use vultrite_util::difficulty::Difficulty;
 use vultrite_util::math::position::BlockPos;
+use vultrite_util::math::vector2::Vector2;
 use vultrite_util::math::vector3::Vector3;
 use vultrite_util::text::TextComponent;
 
@@ -412,9 +413,9 @@ impl Raid {
     }
 
     #[must_use]
-    pub fn find_random_spawn_pos(&self, max_tries: usize) -> Option<BlockPos> {
+    pub fn find_random_spawn_pos(&self, world: &World, max_tries: usize) -> Option<BlockPos> {
         let seconds_remaining = self.raid_cooldown_ticks / 20;
-        let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
+        let how_far = (0.22 * (seconds_remaining as f32) - 0.24).clamp(0.4, 2.0);
         let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
 
         for i in 0..max_tries {
@@ -425,11 +426,23 @@ impl Raid {
             let spawn_z = self.center.0.z
                 + ((angle.sin() * 32.0 * how_far) as i32)
                 + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_y = self.center.0.y;
 
-            if (spawn_y - self.center.0.y).abs() <= 96 {
-                let spawn_pos = BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z));
-                return Some(spawn_pos);
+            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
+            if !world.level.is_chunk_loaded(&chunk_pos) {
+                continue;
+            }
+
+            let surface_y = world.get_top_block(Vector2::new(spawn_x, spawn_z));
+            if (surface_y - self.center.0.y).abs() <= 96 {
+                let feet_pos = BlockPos(Vector3::new(spawn_x, surface_y + 1, spawn_z));
+                let head_pos = BlockPos(Vector3::new(spawn_x, surface_y + 2, spawn_z));
+                let ground_pos = BlockPos(Vector3::new(spawn_x, surface_y, spawn_z));
+                let ground = world.get_block_state(&ground_pos);
+                let feet = world.get_block_state(&feet_pos);
+                let head = world.get_block_state(&head_pos);
+                if !ground.is_air() && !ground.is_liquid() && feet.is_air() && head.is_air() {
+                    return Some(ground_pos);
+                }
             }
         }
         None
@@ -508,11 +521,19 @@ impl Raid {
     }
 
     pub fn update_bossbar(&mut self, world: &World) {
-        let living_health = self.get_health_of_living_raiders(world);
-        let progress = if self.total_health > 0.0 {
-            (living_health / self.total_health).clamp(0.0, 1.0)
-        } else {
+        let progress = if self.is_victory() {
+            1.0
+        } else if self.is_loss() {
             0.0
+        } else if self.raid_cooldown_ticks > 0 && self.get_total_raiders_alive() == 0 {
+            ((300 - self.raid_cooldown_ticks) as f32 / 300.0).clamp(0.0, 1.0)
+        } else {
+            let living_health = self.get_health_of_living_raiders(world);
+            if self.total_health > 0.0 {
+                (living_health / self.total_health).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
         };
         self.bossbar.health = progress;
 
@@ -567,7 +588,7 @@ impl Raid {
                     }
                 } else {
                     if self.wave_spawn_pos.is_none() && self.raid_cooldown_ticks % 5 == 0 {
-                        self.wave_spawn_pos = self.find_random_spawn_pos(8);
+                        self.wave_spawn_pos = self.find_random_spawn_pos(world, 8);
                     }
 
                     if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
@@ -577,6 +598,9 @@ impl Raid {
                     self.raid_cooldown_ticks -= 1;
                     self.bossbar.health =
                         ((300 - self.raid_cooldown_ticks) as f32 / 300.0).clamp(0.0, 1.0);
+                    if self.raid_cooldown_ticks % 5 == 0 {
+                        self.update_bossbar(world);
+                    }
                 }
             }
 
@@ -598,8 +622,11 @@ impl Raid {
             while self.should_spawn_group() {
                 let spawn_pos = self
                     .wave_spawn_pos
-                    .or_else(|| self.find_random_spawn_pos(20))
-                    .unwrap_or(self.center);
+                    .or_else(|| self.find_random_spawn_pos(world, 20))
+                    .unwrap_or_else(|| {
+                        let y = world.get_top_block(Vector2::new(self.center.0.x, self.center.0.z));
+                        BlockPos(Vector3::new(self.center.0.x, y, self.center.0.z))
+                    });
 
                 self.started = true;
                 self.spawn_group(world, spawn_pos);
@@ -612,6 +639,9 @@ impl Raid {
                     self.post_raid_ticks += 1;
                 } else {
                     self.status = RaidStatus::Victory;
+                    self.bossbar.health = 1.0;
+                    self.bossbar.title =
+                        TextComponent::translate("event.minecraft.raid.victory.full", []);
                     let effect = Effect {
                         effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
                         duration: 48000,
@@ -623,7 +653,9 @@ impl Raid {
                     };
                     let players = world.players.load();
                     for player in players.iter() {
-                        if self.heroes_of_the_village.contains(&player.gameprofile.id) {
+                        if self.heroes_of_the_village.contains(&player.gameprofile.id)
+                            || self.players_in_raid.contains(&player.gameprofile.id)
+                        {
                             player.add_effect(effect.clone());
                             player.increment_stat(
                                 vultrite_data::statistic::StatisticCategory::Custom,
@@ -635,6 +667,7 @@ impl Raid {
                             );
                         }
                     }
+                    self.update_bossbar(world);
                 }
             }
         } else if self.is_over() {
@@ -647,10 +680,11 @@ impl Raid {
             if self.celebration_ticks.is_multiple_of(20) {
                 self.update_players(world);
                 if self.is_victory() {
-                    self.bossbar.health = 0.0;
+                    self.bossbar.health = 1.0;
                     self.bossbar.title =
                         TextComponent::translate("event.minecraft.raid.victory.full", []);
                 } else {
+                    self.bossbar.health = 0.0;
                     self.bossbar.title =
                         TextComponent::translate("event.minecraft.raid.defeat.full", []);
                 }
