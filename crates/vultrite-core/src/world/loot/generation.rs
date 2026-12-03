@@ -233,8 +233,18 @@ pub(super) fn generate(
     };
     let mut stacks = Vec::new();
     generator.table(table, &[], &mut stacks);
+    // Paper / Vanilla 1.21+ parity: raiders inside an active raid never drop Ominous Bottles.
+    // Only patrol captains outside a raid drop Ominous Bottles.
+    let is_active_raid_member = params
+        .this_entity
+        .and_then(|e| e.get_mob())
+        .and_then(|m| m.as_raider())
+        .is_some_and(|r| r.has_active_raid());
     let mut result = Vec::new();
     for stack in stacks {
+        if is_active_raid_member && stack.item.id == Item::OMINOUS_BOTTLE.id {
+            continue;
+        }
         let max_count = i32::from(ItemStack::new(1, stack.item).get_max_stack_size());
         let mut count = stack.count;
         while count > 0 {

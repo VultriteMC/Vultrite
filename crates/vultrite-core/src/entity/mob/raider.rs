@@ -233,6 +233,27 @@ impl Goal for HoldGroundAttackGoal {
     }
 }
 
+/// Returns `true` if the dropped item entity is an Ominous Banner (white banner with banner patterns).
+fn is_dropped_ominous_banner(entity: &dyn crate::entity::EntityBase) -> bool {
+    if *entity.get_entity().entity_type != EntityType::ITEM {
+        return false;
+    }
+    let Some(item_entity) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::item::ItemEntity>()
+    else {
+        return false;
+    };
+    let stack = item_entity
+        .get_item_stack()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    stack.item.id == vultrite_data::item::Item::WHITE_BANNER.id
+        && stack
+            .get_data_component::<vultrite_data::data_component_impl::BannerPatternsImpl>()
+            .is_some()
+}
+
 /// Goal for raiders to pick up dropped ominous banners and become raid / patrol leaders.
 pub struct ObtainRaidLeaderBannerGoal;
 
@@ -244,15 +265,13 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         if !raider.can_be_leader() || raider.is_patrol_leader() {
             return false;
         }
-        // Check if dropped banner nearby
+        // Check if an actual dropped ominous banner is nearby (never pick up arrows/bottles/emeralds).
         let entity = mob.get_entity();
         let world = entity.world.load();
         let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
         let nearby = world.get_entities_at_box(&bb);
 
-        nearby
-            .iter()
-            .any(|e| *e.get_entity().entity_type == EntityType::ITEM)
+        nearby.iter().any(|e| is_dropped_ominous_banner(e.as_ref()))
     }
 
     fn controls(&self) -> Controls {
@@ -274,7 +293,7 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         let nearby = world.get_entities_at_box(&bb);
 
         for cand in nearby {
-            if *cand.get_entity().entity_type == EntityType::ITEM {
+            if is_dropped_ominous_banner(cand.as_ref()) {
                 let cand_pos = cand.get_entity().pos.load();
                 let dist = pos.squared_distance_to_vec(&cand_pos);
                 if dist < 2.0 {

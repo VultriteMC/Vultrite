@@ -626,11 +626,19 @@ impl Raid {
                 return;
             }
 
+            // Refresh living raiders BEFORE checking cooldown/wave transitions so a finished wave
+            // always enters the 300-tick (15s) charging cooldown instead of spawning instantly.
+            if self.ticks_active.is_multiple_of(20) {
+                self.update_players(world);
+                self.update_living_raiders(world);
+            }
+
             let raiders_alive = self.get_total_raiders_alive();
             if raiders_alive == 0 && self.has_more_waves() {
                 if self.raid_cooldown_ticks <= 0 {
                     if self.groups_spawned > 0 {
                         self.raid_cooldown_ticks = 300;
+                        self.wave_spawn_pos = None;
                         self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
                     }
                 } else {
@@ -652,8 +660,6 @@ impl Raid {
             }
 
             if self.ticks_active.is_multiple_of(20) {
-                self.update_players(world);
-                self.update_living_raiders(world);
                 let alive = self.get_total_raiders_alive();
                 if alive > 0 && alive <= 2 {
                     self.bossbar.title = TextComponent::translate(
@@ -676,6 +682,7 @@ impl Raid {
                     });
 
                 self.started = true;
+                self.total_health = 0.0;
                 self.spawn_group(world, spawn_pos);
                 self.play_sound(world, spawn_pos);
             }
@@ -703,6 +710,7 @@ impl Raid {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id)
                             || self.players_in_raid.contains(&player.gameprofile.id)
                         {
+                            player.clear_raid_omen_position();
                             player.add_effect(effect.clone());
                             player.increment_stat(
                                 vultrite_data::statistic::StatisticCategory::Custom,
