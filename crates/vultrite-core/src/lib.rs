@@ -524,6 +524,7 @@ impl VultriteServer {
             return std::time::Duration::ZERO;
         }
 
+        info!("Loading plugins...");
         let duration = match self.server.plugin_manager.load_plugins(&self.server).await {
             Ok(duration) => duration,
             Err(err) => {
@@ -531,6 +532,12 @@ impl VultriteServer {
                 std::time::Duration::ZERO
             }
         };
+        let enabled_count = self.server.plugin_manager.loaded_plugins().len();
+        let failed_count = self.server.plugin_manager.get_failed_plugins().await.len();
+        info!(
+            "Plugins initialized: {enabled_count} enabled, {failed_count} failed ({}ms).",
+            duration.as_millis()
+        );
 
         if self.server.advanced_config.plugins.hot_reload {
             if let Err(err) = self.server.plugin_manager.start_watcher(&self.server).await {

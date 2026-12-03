@@ -145,6 +145,8 @@ pub struct ServerPluginHostApi {
     pub register_callbacks: extern "C" fn(ctx: *const c_void, callbacks: ServerPluginCallbacks),
     pub get_player_locale:
         extern "C" fn(player: *const c_void, out_buf: *mut u8, out_cap: usize) -> usize,
+    /// `level`: 0=INFO, 1=WARN, 2=ERROR
+    pub log_message: extern "C" fn(ctx: *const c_void, level: u8, msg: *const u8, msg_len: usize),
 }
 
 // SAFETY: Host API pointers are static function pointers + opaque Context pointer managed by server.
@@ -193,6 +195,21 @@ extern "C" fn host_get_player_locale(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
     }
     n
+}
+
+extern "C" fn host_log_message(ctx: *const c_void, level: u8, msg: *const u8, msg_len: usize) {
+    let text = unsafe { NativeServerPluginMetadata::str_from_raw(msg, msg_len) };
+    let plugin_name = if ctx.is_null() {
+        "Plugin"
+    } else {
+        let ctx = unsafe { &*(ctx.cast::<Context>()) };
+        ctx.get_metadata().name.as_str()
+    };
+    match level {
+        1 => tracing::warn!("[{plugin_name}] {text}"),
+        2 => tracing::error!("[{plugin_name}] {text}"),
+        _ => tracing::info!("[{plugin_name}] {text}"),
+    }
 }
 
 extern "C" fn host_send_title(
@@ -454,6 +471,11 @@ impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
         Box::pin(async move {
+            let plugin_name = server.get_metadata().name.clone();
+            let plugin_version = server.get_metadata().version.clone();
+            tracing::info!("[{plugin_name}] Enabling {plugin_name} v{plugin_version}...");
+            let started = std::time::Instant::now();
+
             // Keep Context alive for the duration of the server so opaque `ctx` pointer stays valid.
             let ctx_ptr = Arc::into_raw(server).cast::<c_void>();
             let api = ServerPluginHostApi {
@@ -465,11 +487,19 @@ impl Plugin for NativeCAbiPlugin {
                 kick_player_by_uuid: host_kick_player_by_uuid,
                 register_callbacks: host_register_callbacks,
                 get_player_locale: host_get_player_locale,
+                log_message: host_log_message,
             };
             let code = init_fn(api);
+            let elapsed_ms = started.elapsed().as_millis();
             if code == 0 {
+                tracing::info!(
+                    "[{plugin_name}] Enabled {plugin_name} v{plugin_version} ({elapsed_ms}ms)"
+                );
                 Ok(())
             } else {
+                tracing::error!(
+                    "[{plugin_name}] Failed to enable {plugin_name} v{plugin_version} (exit code {code})"
+                );
                 Err(format!("Native C-ABI plugin server_plugin_init returned {code}"))
             }
         })
