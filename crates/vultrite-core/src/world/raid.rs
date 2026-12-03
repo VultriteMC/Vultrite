@@ -6,6 +6,8 @@ use vultrite_data::data_component_impl::EquipmentSlot;
 use vultrite_data::effect::StatusEffect;
 use vultrite_data::entity::EntityType;
 use vultrite_data::environment_attribute::EnvironmentAttribute;
+use vultrite_data::item::Item;
+use vultrite_data::item_stack::ItemStack;
 use vultrite_data::potion::Effect;
 use vultrite_data::sound::Sound;
 use vultrite_util::difficulty::Difficulty;
@@ -350,10 +352,25 @@ impl Raid {
                 if let Some(mob) = entity_base.get_mob()
                     && let Some(raider) = mob.as_raider()
                 {
+                    let living = &mob.get_mob_entity().living_entity;
+                    // Equip default vanilla raid weapons so Pillagers shoot crossbows and Vindicators swing axes!
+                    let main_hand_weapon = if *raider_type.entity_type() == EntityType::PILLAGER {
+                        Some(ItemStack::new(1, &Item::CROSSBOW))
+                    } else if *raider_type.entity_type() == EntityType::VINDICATOR {
+                        Some(ItemStack::new(1, &Item::IRON_AXE))
+                    } else {
+                        None
+                    };
+                    if let Some(weapon) = main_hand_weapon {
+                        if let Ok(mut equipment) = living.entity_equipment.try_lock() {
+                            equipment.put(&EquipmentSlot::MAIN_HAND, weapon.clone());
+                        }
+                        living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, weapon)]);
+                    }
+
                     if !leader_set && raider.can_be_leader() {
                         raider.set_patrol_leader(true);
                         let banner = create_ominous_banner();
-                        let living = &mob.get_mob_entity().living_entity;
                         if let Ok(mut equipment) = living.entity_equipment.try_lock() {
                             equipment.put(&EquipmentSlot::HEAD, banner.clone());
                         }
@@ -361,6 +378,7 @@ impl Raid {
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
+                    raider.get_raider_data().raid_id.store(Some(self.id));
                     raider.set_wave(group_number);
                     raider.set_can_join_raid(true);
                     raider.apply_raid_buffs(group_number, false);
@@ -388,6 +406,21 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
+                            let living = &mob.get_mob_entity().living_entity;
+                            let weapon = if *riding_type == EntityType::PILLAGER {
+                                Some(ItemStack::new(1, &Item::CROSSBOW))
+                            } else if *riding_type == EntityType::VINDICATOR {
+                                Some(ItemStack::new(1, &Item::IRON_AXE))
+                            } else {
+                                None
+                            };
+                            if let Some(w) = weapon {
+                                if let Ok(mut equipment) = living.entity_equipment.try_lock() {
+                                    equipment.put(&EquipmentSlot::MAIN_HAND, w.clone());
+                                }
+                                living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, w)]);
+                            }
+                            raider.get_raider_data().raid_id.store(Some(self.id));
                             raider.set_wave(group_number);
                             raider.set_can_join_raid(true);
                             raider.apply_raid_buffs(group_number, false);

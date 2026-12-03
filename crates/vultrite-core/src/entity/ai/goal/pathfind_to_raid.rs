@@ -29,7 +29,7 @@ impl PathfindToRaidGoal {
 }
 
 impl PathfindToRaidGoal {
-    /// An active raid that is still running, with the raider outside a village.
+    /// An active raid that is still running, with the raider outside the village center.
     fn raid_is_calling(mob: &dyn Mob) -> bool {
         let Some(raider) = mob.as_raider() else {
             return false;
@@ -42,8 +42,9 @@ impl PathfindToRaidGoal {
         };
 
         let pos = mob.get_entity().block_pos.load();
+        let entity_pos = mob.get_entity().pos.load();
         let world = mob.get_entity().world.load();
-        {
+        let raid_center = {
             let raids = world
                 .raids
                 .lock()
@@ -54,9 +55,12 @@ impl PathfindToRaidGoal {
             if raid.is_over() {
                 return false;
             }
-        }
+            raid.center
+        };
 
-        !world.is_village(&pos)
+        let dx = entity_pos.x - (f64::from(raid_center.0.x) + 0.5);
+        let dz = entity_pos.z - (f64::from(raid_center.0.z) + 0.5);
+        !world.is_village(&pos) || (dx * dx + dz * dz > 256.0)
     }
 }
 
@@ -68,8 +72,8 @@ impl Goal for PathfindToRaidGoal {
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        // Keep pathing to the raid even once a target appears.
-        Self::raid_is_calling(mob)
+        // Yield control immediately once the raider locks onto a player, villager, or iron golem!
+        mob.get_mob_entity().get_target().is_none() && Self::raid_is_calling(mob)
     }
 
     fn controls(&self) -> Controls {
@@ -130,27 +134,39 @@ impl Goal for PathfindToRaidGoal {
         let is_idle = mob.is_navigator_idle();
 
         if is_idle {
-            let raid_center = Vector3::new(
+            let mob_pos = mob.get_entity().pos.load();
+            let raid_center_vec = Vector3::new(
                 f64::from(raid_center.0.x) + 0.5,
                 f64::from(raid_center.0.y),
                 f64::from(raid_center.0.z) + 0.5,
             );
-            if let Some(dest) = default_random_pos::get_pos_towards(
+            let dest = default_random_pos::get_pos_towards(
                 mob,
                 15,
                 4,
-                raid_center,
+                raid_center_vec,
                 std::f64::consts::FRAC_PI_2,
-            ) {
-                mob.get_mob_entity()
-                    .steered()
-                    .navigator()
-                    .set_progress(NavigatorGoal::new(
-                        mob.get_entity().pos.load(),
-                        dest,
-                        self.speed_modifier,
-                    ));
-            }
+            )
+            .unwrap_or_else(|| {
+                // Direct fallback step toward the raid center so raiders never stall on uneven terrain.
+                let dx = raid_center_vec.x - mob_pos.x;
+                let dz = raid_center_vec.z - mob_pos.z;
+                let dist = dx.hypot(dz).max(1.0);
+                let step = dist.min(14.0);
+                let next_x = mob_pos.x + (dx / dist) * step;
+                let next_z = mob_pos.z + (dz / dist) * step;
+                let next_y = f64::from(
+                    world.get_top_block(vultrite_util::math::vector2::Vector2::new(
+                        next_x.floor() as i32,
+                        next_z.floor() as i32,
+                    )) + 1,
+                );
+                Vector3::new(next_x, next_y, next_z)
+            });
+            mob.get_mob_entity()
+                .steered()
+                .navigator()
+                .set_progress(NavigatorGoal::new(mob_pos, dest, self.speed_modifier));
         }
     }
 }

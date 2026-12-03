@@ -373,8 +373,33 @@ impl Goal for RaiderMoveThroughVillageGoal {
         if !raider.has_active_raid() {
             return false;
         }
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none()
+        if mob.get_mob_entity().get_target().is_some() {
+            return false;
+        }
+        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+            return false;
+        };
+        let entity = mob.get_entity();
+        let pos = entity.pos.load();
+        let world = entity.world.load();
+        let raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(raid) = raids.get(raid_id) else {
+            return false;
+        };
+        if raid.is_over() {
+            return false;
+        }
+        // Only patrol inside the village once PathfindToRaidGoal has brought the raider close to the raid center.
+        let dx = pos.x - (f64::from(raid.center.0.x) + 0.5);
+        let dz = pos.z - (f64::from(raid.center.0.z) + 0.5);
+        dx * dx + dz * dz <= 256.0
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.can_start(mob)
     }
 
     fn controls(&self) -> Controls {
@@ -382,15 +407,45 @@ impl Goal for RaiderMoveThroughVillageGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
+        let Some(raider) = mob.as_raider() else {
+            return;
+        };
+        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+            return;
+        };
         let entity = mob.get_entity();
         let pos = entity.pos.load();
+        let world = entity.world.load();
+        let raid_center = {
+            let raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(raid) = raids.get(raid_id) else {
+                return;
+            };
+            if raid.is_over() {
+                return;
+            }
+            raid.center
+        };
+
         let steered = mob.get_mob_entity().steered();
         let mut nav = steered.navigator();
 
         if nav.is_idle() {
-            let dx: f64 = (rand::random::<f64>() - 0.5) * 32.0;
-            let dz: f64 = (rand::random::<f64>() - 0.5) * 32.0;
-            let dest = Vector3::new(pos.x + dx, pos.y, pos.z + dz);
+            // Patrol around the village raid center so raiders actively hunt villagers, iron golems, and players.
+            let dx: f64 = (rand::random::<f64>() - 0.5) * 24.0;
+            let dz: f64 = (rand::random::<f64>() - 0.5) * 24.0;
+            let dest_x = f64::from(raid_center.0.x) + 0.5 + dx;
+            let dest_z = f64::from(raid_center.0.z) + 0.5 + dz;
+            let dest_y = f64::from(
+                world.get_top_block(vultrite_util::math::vector2::Vector2::new(
+                    dest_x.floor() as i32,
+                    dest_z.floor() as i32,
+                )) + 1,
+            );
+            let dest = Vector3::new(dest_x, dest_y, dest_z);
             nav.set_progress(NavigatorGoal {
                 current_progress: pos,
                 destination: dest,
