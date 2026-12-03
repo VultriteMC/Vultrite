@@ -17,6 +17,27 @@ impl OperatorConfig {
     pub fn get_entry(&self, uuid: &Uuid) -> Option<&op::Op> {
         self.ops.iter().find(|entry| entry.uuid.eq(uuid))
     }
+
+    /// Looks up an operator by UUID first, and when `allow_name_fallback` is true
+    /// (e.g. offline mode), falls back to case-insensitive username matching so
+    /// operators never lose permissions across offline/proxy sessions.
+    #[must_use]
+    pub fn get_entry_by_uuid_or_name(
+        &self,
+        uuid: &Uuid,
+        name: &str,
+        allow_name_fallback: bool,
+    ) -> Option<&op::Op> {
+        self.get_entry(uuid).or_else(|| {
+            if allow_name_fallback {
+                self.ops
+                    .iter()
+                    .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            } else {
+                None
+            }
+        })
+    }
 }
 
 impl LoadJSONConfiguration for OperatorConfig {

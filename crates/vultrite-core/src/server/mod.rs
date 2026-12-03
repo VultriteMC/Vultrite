@@ -689,6 +689,19 @@ impl Server {
             return Err(format!("Failed to save world info: {err}"));
         }
 
+        // Persist operator and whitelist JSON files during every save_all / auto-save / shutdown.
+        use crate::data::SaveJSONConfiguration;
+        self.data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save();
+        self.data
+            .whitelist_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .save();
+
         if let Err(err) = self.player_data_storage.save_all_players(self) {
             error!("Failed to save player data: {err}");
             return Err(format!("Failed to save player data: {err}"));

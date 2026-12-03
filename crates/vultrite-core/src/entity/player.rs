@@ -908,6 +908,7 @@ impl Player {
         });
 
         let player_uuid = gameprofile.id;
+        let player_name = gameprofile.name.clone();
 
         let living_entity = LivingEntity::new(Entity::from_uuid(
             player_uuid,
@@ -1041,7 +1042,11 @@ impl Player {
                 .operator_config
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_entry(&player_uuid)
+                .get_entry_by_uuid_or_name(
+                    &player_uuid,
+                    &player_name,
+                    !server.advanced_config.networking.java.online_mode,
+                )
                 .map_or(
                     AtomicCell::new(server.advanced_config.commands.default_op_level),
                     |op| AtomicCell::new(op.level),
@@ -6235,6 +6240,16 @@ impl Player {
                 player_game_type: gamemode.into(),
             },
         );
+
+        // Immediately persist player NBT so gamemode changes survive abrupt shutdowns.
+        if self.client.should_persist_player_data()
+            && let Err(err) = server.player_data_storage.extract_data_and_save_player(self)
+        {
+            tracing::warn!(
+                "Failed to persist gamemode change for {}: {err}",
+                self.gameprofile.name
+            );
+        }
 
         true
     }
