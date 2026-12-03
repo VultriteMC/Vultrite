@@ -1,75 +1,463 @@
 use std::{
     any::Any,
+    ffi::c_void,
+    slice,
     sync::{Arc, LazyLock},
 };
 
 use libloading::Library;
+use vultrite_util::text::TextComponent;
+use vultrite_util::text::color::NamedColor;
 
-use crate::plugin::{
-    Context, PLUGIN_API_VERSION, PluginFuture,
-    loader::{PluginLoadFuture, PluginUnloadFuture},
+use crate::{
+    entity::player::{Player, TitleMode},
+    net::DisconnectReason,
+    plugin::{
+        BoxFuture, Context, EventPriority, EventRwHandler, PLUGIN_API_VERSION, PluginFuture,
+        api::events::player::{
+            player_chat::PlayerChatEvent,
+            player_command_preprocess::PlayerCommandPreprocessEvent,
+            player_join::PlayerJoinEvent,
+            player_leave::PlayerLeaveEvent,
+            player_move::PlayerMoveEvent,
+        },
+        loader::{PluginLoadFuture, PluginUnloadFuture},
+    },
+    server::Server,
 };
 
 use super::{LoaderError, Path, Plugin, PluginLoader, PluginMetadata};
 
-/// ABI-safe static metadata exported by universal / C-ABI native `.dll`/`.so`/`.dylib` plugins
-/// (`SERVER_METADATA` symbol). Avoids cross-allocator heap corruption with `mimalloc` on Windows.
+/// ABI-safe static metadata exported by C-ABI native `.dll`/`.so`/`.dylib` plugins (`SERVER_METADATA`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeServerPluginMetadata {
-    pub name: &'static str,
-    pub version: &'static str,
-    pub authors: &'static str,
-    pub description: &'static str,
+    pub name: *const u8,
+    pub name_len: usize,
+    pub version: *const u8,
+    pub version_len: usize,
+    pub authors: *const u8,
+    pub authors_len: usize,
+    pub description: *const u8,
+    pub description_len: usize,
 }
 
-impl From<NativeServerPluginMetadata> for PluginMetadata {
-    fn from(m: NativeServerPluginMetadata) -> Self {
-        Self {
-            name: m.name.to_string(),
-            version: m.version.to_string(),
-            authors: m
-                .authors
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            description: m.description.to_string(),
+// SAFETY: Static string pointers in loaded DLL read-only data segment.
+unsafe impl Send for NativeServerPluginMetadata {}
+unsafe impl Sync for NativeServerPluginMetadata {}
+
+impl NativeServerPluginMetadata {
+    unsafe fn str_from_raw<'a>(ptr: *const u8, len: usize) -> &'a str {
+        if ptr.is_null() || len == 0 {
+            return "";
+        }
+        let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+        std::str::from_utf8(bytes).unwrap_or("")
+    }
+
+    fn to_plugin_metadata(&self) -> PluginMetadata {
+        let name = unsafe { Self::str_from_raw(self.name, self.name_len) }.to_string();
+        let version = unsafe { Self::str_from_raw(self.version, self.version_len) }.to_string();
+        let authors = unsafe { Self::str_from_raw(self.authors, self.authors_len) }
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let description =
+            unsafe { Self::str_from_raw(self.description, self.description_len) }.to_string();
+        PluginMetadata {
+            name,
+            version,
+            authors,
+            description,
             dependencies: Vec::new(),
             permissions: Vec::new(),
         }
     }
 }
 
-type NativeServerOnLoadFn = extern "C" fn(&Context) -> i32;
-type NativeServerOnUnloadFn = extern "C" fn();
-
-struct NativeCAbiPlugin {
-    on_load_fn: NativeServerOnLoadFn,
-    on_unload_fn: Option<NativeServerOnUnloadFn>,
+/// Pure C-ABI callbacks a native plugin registers with Vultrite Server.
+/// Return `1` from move/chat/command hooks to cancel the event, `0` to allow.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ServerPluginCallbacks {
+    pub on_player_join: Option<
+        extern "C" fn(
+            player: *const c_void,
+            name: *const u8,
+            name_len: usize,
+            uuid: *const u8,
+            uuid_len: usize,
+            ip: *const u8,
+            ip_len: usize,
+            vlogin_auth: *const u8,
+            vlogin_auth_len: usize,
+            online_mode: u8,
+            op_level: u8,
+        ),
+    >,
+    pub on_player_leave: Option<extern "C" fn(uuid: *const u8, uuid_len: usize)>,
+    pub on_player_move: Option<extern "C" fn(uuid: *const u8, uuid_len: usize) -> u8>,
+    pub on_player_chat:
+        Option<extern "C" fn(player: *const c_void, uuid: *const u8, uuid_len: usize) -> u8>,
+    pub on_player_command: Option<
+        extern "C" fn(
+            player: *const c_void,
+            name: *const u8,
+            name_len: usize,
+            uuid: *const u8,
+            uuid_len: usize,
+            ip: *const u8,
+            ip_len: usize,
+            op_level: u8,
+            cmd: *const u8,
+            cmd_len: usize,
+        ) -> u8,
+    >,
 }
 
-// SAFETY: Function pointers exported by a loaded dynamic library are safe to store & invoke across threads.
+/// Pure C-ABI host vtable passed from Vultrite Server into `server_plugin_init`.
+/// Zero Rust struct layout coupling and zero cross-allocator heap frees!
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ServerPluginHostApi {
+    pub ctx: *const c_void,
+    pub get_data_folder: extern "C" fn(ctx: *const c_void, out_buf: *mut u8, out_cap: usize) -> usize,
+    pub send_title: extern "C" fn(
+        player: *const c_void,
+        title: *const u8,
+        title_len: usize,
+        subtitle: *const u8,
+        subtitle_len: usize,
+        stay_ticks: i32,
+    ),
+    /// `color`: 0=White, 1=Green, 2=Red, 3=Yellow, 4=Aqua, 5=Gray
+    pub send_message:
+        extern "C" fn(player: *const c_void, msg: *const u8, msg_len: usize, color: u8),
+    pub kick_player: extern "C" fn(player: *const c_void, msg: *const u8, msg_len: usize),
+    pub kick_player_by_uuid: extern "C" fn(
+        ctx: *const c_void,
+        uuid: *const u8,
+        uuid_len: usize,
+        msg: *const u8,
+        msg_len: usize,
+    ),
+    pub register_callbacks: extern "C" fn(ctx: *const c_void, callbacks: ServerPluginCallbacks),
+}
+
+// SAFETY: Host API pointers are static function pointers + opaque Context pointer managed by server.
+unsafe impl Send for ServerPluginHostApi {}
+unsafe impl Sync for ServerPluginHostApi {}
+
+fn color_from_u8(code: u8) -> NamedColor {
+    match code {
+        1 => NamedColor::Green,
+        2 => NamedColor::Red,
+        3 => NamedColor::Yellow,
+        4 => NamedColor::Aqua,
+        5 => NamedColor::Gray,
+        _ => NamedColor::White,
+    }
+}
+
+extern "C" fn host_get_data_folder(ctx: *const c_void, out_buf: *mut u8, out_cap: usize) -> usize {
+    if ctx.is_null() || out_buf.is_null() || out_cap == 0 {
+        return 0;
+    }
+    let ctx = unsafe { &*(ctx.cast::<Context>()) };
+    let folder = ctx.get_data_folder();
+    let s = folder.to_string_lossy();
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(out_cap);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
+    }
+    n
+}
+
+extern "C" fn host_send_title(
+    player: *const c_void,
+    title: *const u8,
+    title_len: usize,
+    subtitle: *const u8,
+    subtitle_len: usize,
+    stay_ticks: i32,
+) {
+    if player.is_null() {
+        return;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    let title_str = unsafe { NativeServerPluginMetadata::str_from_raw(title, title_len) };
+    let sub_str = unsafe { NativeServerPluginMetadata::str_from_raw(subtitle, subtitle_len) };
+    let t = TextComponent::text(title_str.to_string())
+        .color_named(NamedColor::Green)
+        .bold();
+    let s = TextComponent::text(sub_str.to_string()).color_named(NamedColor::Gray);
+    player.send_title_animation(10, stay_ticks, 10);
+    player.show_title(&t, &TitleMode::Title);
+    player.show_title(&s, &TitleMode::SubTitle);
+}
+
+extern "C" fn host_send_message(player: *const c_void, msg: *const u8, msg_len: usize, color: u8) {
+    if player.is_null() {
+        return;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    let msg_str = unsafe { NativeServerPluginMetadata::str_from_raw(msg, msg_len) };
+    player.send_system_message(
+        &TextComponent::text(msg_str.to_string()).color_named(color_from_u8(color)),
+    );
+}
+
+extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {
+    if player.is_null() {
+        return;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    let msg_str = unsafe { NativeServerPluginMetadata::str_from_raw(msg, msg_len) };
+    player.kick(
+        DisconnectReason::Kicked,
+        &TextComponent::text(msg_str.to_string()).color_named(NamedColor::Red),
+    );
+}
+
+extern "C" fn host_kick_player_by_uuid(
+    ctx: *const c_void,
+    uuid: *const u8,
+    uuid_len: usize,
+    msg: *const u8,
+    msg_len: usize,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(ctx.cast::<Context>()) };
+    let uuid_str = unsafe { NativeServerPluginMetadata::str_from_raw(uuid, uuid_len) };
+    let msg_str = unsafe { NativeServerPluginMetadata::str_from_raw(msg, msg_len) };
+    if let Ok(parsed) = uuid::Uuid::parse_str(uuid_str)
+        && let Some(player) = ctx.server.get_player_by_uuid(parsed)
+    {
+        player.kick(
+            DisconnectReason::Kicked,
+            &TextComponent::text(msg_str.to_string()).color_named(NamedColor::Red),
+        );
+    }
+}
+
+struct CAbiJoinHandler(
+    extern "C" fn(
+        *const c_void,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        u8,
+        u8,
+    ),
+);
+impl EventRwHandler<PlayerJoinEvent> for CAbiJoinHandler {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PlayerJoinEvent,
+    ) -> BoxFuture<'a, ()> {
+        let cb = self.0;
+        Box::pin(async move {
+            let p = &event.player;
+            let name = &p.gameprofile.name;
+            let uuid = p.gameprofile.id.to_string();
+            let ip = p.client.address().ip().to_string();
+            let props = p.gameprofile.properties.load();
+            let vlogin_auth = props
+                .iter()
+                .find(|prop| prop.name.as_ref() == "vlogin_auth")
+                .map_or("", |prop| prop.value.as_ref());
+            let online_mode = u8::from(server.advanced_config.networking.java.online_mode);
+            let op_level = p.permission_lvl.load() as u8;
+            cb(
+                std::ptr::from_ref(p.as_ref()).cast(),
+                name.as_ptr(),
+                name.len(),
+                uuid.as_ptr(),
+                uuid.len(),
+                ip.as_ptr(),
+                ip.len(),
+                vlogin_auth.as_ptr(),
+                vlogin_auth.len(),
+                online_mode,
+                op_level,
+            );
+        })
+    }
+}
+
+struct CAbiLeaveHandler(extern "C" fn(*const u8, usize));
+impl EventRwHandler<PlayerLeaveEvent> for CAbiLeaveHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerLeaveEvent,
+    ) -> BoxFuture<'a, ()> {
+        let cb = self.0;
+        Box::pin(async move {
+            let uuid = event.player.gameprofile.id.to_string();
+            cb(uuid.as_ptr(), uuid.len());
+        })
+    }
+}
+
+struct CAbiMoveHandler(extern "C" fn(*const u8, usize) -> u8);
+impl EventRwHandler<PlayerMoveEvent> for CAbiMoveHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerMoveEvent,
+    ) -> BoxFuture<'a, ()> {
+        let cb = self.0;
+        Box::pin(async move {
+            let uuid = event.player.gameprofile.id.to_string();
+            if cb(uuid.as_ptr(), uuid.len()) != 0 {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+struct CAbiChatHandler(extern "C" fn(*const c_void, *const u8, usize) -> u8);
+impl EventRwHandler<PlayerChatEvent> for CAbiChatHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerChatEvent,
+    ) -> BoxFuture<'a, ()> {
+        let cb = self.0;
+        Box::pin(async move {
+            let uuid = event.player.gameprofile.id.to_string();
+            if cb(
+                std::ptr::from_ref(event.player.as_ref()).cast(),
+                uuid.as_ptr(),
+                uuid.len(),
+            ) != 0
+            {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+struct CAbiCommandHandler(
+    extern "C" fn(
+        *const c_void,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        *const u8,
+        usize,
+        u8,
+        *const u8,
+        usize,
+    ) -> u8,
+);
+impl EventRwHandler<PlayerCommandPreprocessEvent> for CAbiCommandHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerCommandPreprocessEvent,
+    ) -> BoxFuture<'a, ()> {
+        let cb = self.0;
+        Box::pin(async move {
+            let p = &event.player;
+            let name = &p.gameprofile.name;
+            let uuid = p.gameprofile.id.to_string();
+            let ip = p.client.address().ip().to_string();
+            let op_level = p.permission_lvl.load() as u8;
+            let cmd = &event.command;
+            if cb(
+                std::ptr::from_ref(p.as_ref()).cast(),
+                name.as_ptr(),
+                name.len(),
+                uuid.as_ptr(),
+                uuid.len(),
+                ip.as_ptr(),
+                ip.len(),
+                op_level,
+                cmd.as_ptr(),
+                cmd.len(),
+            ) != 0
+            {
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPluginCallbacks) {
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(ctx.cast::<Context>()) };
+    if let Some(cb) = callbacks.on_player_join {
+        ctx.register_event_blocking(Arc::new(CAbiJoinHandler(cb)), EventPriority::Normal);
+    }
+    if let Some(cb) = callbacks.on_player_leave {
+        ctx.register_event_blocking(Arc::new(CAbiLeaveHandler(cb)), EventPriority::Normal);
+    }
+    if let Some(cb) = callbacks.on_player_move {
+        ctx.register_event_blocking(Arc::new(CAbiMoveHandler(cb)), EventPriority::Highest);
+    }
+    if let Some(cb) = callbacks.on_player_chat {
+        ctx.register_event_blocking(Arc::new(CAbiChatHandler(cb)), EventPriority::Highest);
+    }
+    if let Some(cb) = callbacks.on_player_command {
+        ctx.register_event_blocking(Arc::new(CAbiCommandHandler(cb)), EventPriority::Highest);
+    }
+}
+
+type NativeServerInitFn = extern "C" fn(ServerPluginHostApi) -> i32;
+type NativeServerUnloadFn = extern "C" fn();
+
+struct NativeCAbiPlugin {
+    init_fn: NativeServerInitFn,
+    unload_fn: Option<NativeServerUnloadFn>,
+}
+
+// SAFETY: Function pointers exported by a loaded dynamic library are safe to store & invoke.
 unsafe impl Send for NativeCAbiPlugin {}
 unsafe impl Sync for NativeCAbiPlugin {}
 
 impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
-        let on_load_fn = self.on_load_fn;
+        let init_fn = self.init_fn;
         Box::pin(async move {
-            let code = on_load_fn(&server);
+            // Keep Context alive for the duration of the server so opaque `ctx` pointer stays valid.
+            let ctx_ptr = Arc::into_raw(server).cast::<c_void>();
+            let api = ServerPluginHostApi {
+                ctx: ctx_ptr,
+                get_data_folder: host_get_data_folder,
+                send_title: host_send_title,
+                send_message: host_send_message,
+                kick_player: host_kick_player,
+                kick_player_by_uuid: host_kick_player_by_uuid,
+                register_callbacks: host_register_callbacks,
+            };
+            let code = init_fn(api);
             if code == 0 {
                 Ok(())
             } else {
-                Err(format!("Native plugin server_plugin_on_load returned error code {code}"))
+                Err(format!("Native C-ABI plugin server_plugin_init returned {code}"))
             }
         })
     }
 
     fn on_unload(&self, _server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
-        let on_unload_fn = self.on_unload_fn;
+        let unload_fn = self.unload_fn;
         Box::pin(async move {
-            if let Some(f) = on_unload_fn {
+            if let Some(f) = unload_fn {
                 f();
             }
             Ok(())
@@ -88,8 +476,6 @@ impl PluginLoader for NativePluginLoader {
             let library = unsafe { Library::new(&path) }
                 .map_err(|e| LoaderError::LibraryLoad(e.to_string()))?;
 
-            // Ensure this plugin was built against a compatible Vultrite plugin API version
-            // SAFETY: `VULTRITE_API_VERSION` is an exported `u32` constant symbol.
             let plugin_api_version = unsafe {
                 match library.get::<*const u32>(b"VULTRITE_API_VERSION\0") {
                     Ok(symbol) => **symbol,
@@ -104,32 +490,29 @@ impl PluginLoader for NativePluginLoader {
                 });
             }
 
-            // Preferred C-ABI path (crash-free across Windows DLL + mimalloc boundary):
-            // `SERVER_METADATA` (`NativeServerPluginMetadata`) + `server_plugin_on_load(&Context) -> i32`.
+            // Preferred pure C-ABI path (`SERVER_METADATA` + `server_plugin_init`):
+            // Zero Rust struct layout coupling, zero cross-allocator heap corruption!
             let c_abi_meta = unsafe {
                 library
                     .get::<*const NativeServerPluginMetadata>(b"SERVER_METADATA\0")
                     .ok()
-                    .map(|s| (**s).into())
+                    .map(|s| (**s).to_plugin_metadata())
             };
-            let c_abi_on_load = unsafe {
+            let c_abi_init = unsafe {
                 library
-                    .get::<NativeServerOnLoadFn>(b"server_plugin_on_load\0")
+                    .get::<NativeServerInitFn>(b"server_plugin_init\0")
                     .ok()
                     .map(|s| *s)
             };
 
-            if let (Some(metadata), Some(on_load_fn)) = (c_abi_meta, c_abi_on_load) {
-                let on_unload_fn = unsafe {
+            if let (Some(metadata), Some(init_fn)) = (c_abi_meta, c_abi_init) {
+                let unload_fn = unsafe {
                     library
-                        .get::<NativeServerOnUnloadFn>(b"server_plugin_on_unload\0")
+                        .get::<NativeServerUnloadFn>(b"server_plugin_unload\0")
                         .ok()
                         .map(|s| *s)
                 };
-                let plugin: Arc<dyn Plugin> = Arc::new(NativeCAbiPlugin {
-                    on_load_fn,
-                    on_unload_fn,
-                });
+                let plugin: Arc<dyn Plugin> = Arc::new(NativeCAbiPlugin { init_fn, unload_fn });
                 return Ok((
                     plugin,
                     metadata,
@@ -137,7 +520,7 @@ impl PluginLoader for NativePluginLoader {
                 ));
             }
 
-            // Legacy Rust-ABI fallback (`METADATA: LazyLock<PluginMetadata>` + `plugin() -> Box<dyn Plugin>`)
+            // Legacy Rust-ABI fallback
             let metadata = unsafe {
                 let metadata = library
                     .get::<*const LazyLock<PluginMetadata>>(b"METADATA\0")
