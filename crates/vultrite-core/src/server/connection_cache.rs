@@ -161,6 +161,18 @@ impl CachedStatus {
         let favicon = if config.use_favicon {
             config.favicon_path.as_ref().map_or_else(
                 || {
+                    let root_icon = std::path::Path::new("server-icon.png");
+                    if root_icon.is_file() {
+                        match load_icon_from_file("server-icon.png") {
+                            Ok(icon) => {
+                                info!("Loaded server-icon.png (64x64 PNG).");
+                                return Some(icon);
+                            }
+                            Err(e) => {
+                                warn!("Failed to load 'server-icon.png': {e}; using default.");
+                            }
+                        }
+                    }
                     debug!("Loading default icon");
 
                     // Attempt to load default icon
