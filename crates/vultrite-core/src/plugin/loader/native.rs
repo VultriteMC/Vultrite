@@ -10,6 +10,12 @@ use vultrite_util::text::TextComponent;
 use vultrite_util::text::color::NamedColor;
 
 use crate::{
+    command::{
+        argument_builder::{ArgumentBuilder, argument, command},
+        argument_types::client_parsed::MessageArgumentType,
+        context::command_context::CommandContext,
+        node::{CommandExecutor, CommandExecutorResult},
+    },
     entity::player::{Player, TitleMode},
     net::DisconnectReason,
     plugin::{
@@ -24,6 +30,10 @@ use crate::{
         loader::{PluginLoadFuture, PluginUnloadFuture},
     },
     server::Server,
+};
+use vultrite_util::{
+    PermissionLvl,
+    permission::{Permission, PermissionDefault},
 };
 
 use super::{LoaderError, Path, Plugin, PluginLoader, PluginMetadata};
@@ -147,6 +157,18 @@ pub struct ServerPluginHostApi {
         extern "C" fn(player: *const c_void, out_buf: *mut u8, out_cap: usize) -> usize,
     /// `level`: 0=INFO, 1=WARN, 2=ERROR
     pub log_message: extern "C" fn(ctx: *const c_void, level: u8, msg: *const u8, msg_len: usize),
+    /// Registers a command (and comma-separated aliases) in the Minecraft Brigadier command tree
+    /// so clients get TAB-autocomplete without "Unknown command" errors.
+    pub register_command: extern "C" fn(
+        ctx: *const c_void,
+        name: *const u8,
+        name_len: usize,
+        desc: *const u8,
+        desc_len: usize,
+        aliases: *const u8,
+        aliases_len: usize,
+        op_only: u8,
+    ),
 }
 
 // SAFETY: Host API pointers are static function pointers + opaque Context pointer managed by server.
@@ -195,6 +217,61 @@ extern "C" fn host_get_player_locale(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
     }
     n
+}
+
+struct CAbiNoopCommandExecutor;
+
+impl CommandExecutor for CAbiNoopCommandExecutor {
+    fn execute(&self, _context: &CommandContext) -> CommandExecutorResult {
+        Ok(1)
+    }
+}
+
+extern "C" fn host_register_command(
+    ctx: *const c_void,
+    name: *const u8,
+    name_len: usize,
+    desc: *const u8,
+    desc_len: usize,
+    aliases: *const u8,
+    aliases_len: usize,
+    op_only: u8,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(ctx.cast::<Context>()) };
+    let name_str = unsafe { NativeServerPluginMetadata::str_from_raw(name, name_len) };
+    if name_str.is_empty() {
+        return;
+    }
+    let desc_str = unsafe { NativeServerPluginMetadata::str_from_raw(desc, desc_len) };
+    let aliases_str = unsafe { NativeServerPluginMetadata::str_from_raw(aliases, aliases_len) };
+
+    let plugin_name = ctx.get_metadata().name.to_ascii_lowercase();
+    let perm_node = format!("{plugin_name}:command.{name_str}");
+    let default = if op_only != 0 {
+        PermissionDefault::Op(PermissionLvl::Four)
+    } else {
+        PermissionDefault::Allow
+    };
+    let _ = ctx.register_permission(Permission::new(&perm_node, desc_str, default));
+
+    let alias_list: Vec<String> = aliases_str
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != name_str)
+        .collect();
+
+    let tree = command(name_str.to_string(), desc_str.to_string())
+        .executes(CAbiNoopCommandExecutor)
+        .then(argument("args", MessageArgumentType).executes(CAbiNoopCommandExecutor));
+
+    if alias_list.is_empty() {
+        ctx.register_command(tree, perm_node);
+    } else {
+        ctx.register_command_with_aliases(tree, &alias_list, perm_node);
+    }
 }
 
 extern "C" fn host_log_message(ctx: *const c_void, level: u8, msg: *const u8, msg_len: usize) {
@@ -488,6 +565,7 @@ impl Plugin for NativeCAbiPlugin {
                 register_callbacks: host_register_callbacks,
                 get_player_locale: host_get_player_locale,
                 log_message: host_log_message,
+                register_command: host_register_command,
             };
             let code = init_fn(api);
             let elapsed_ms = started.elapsed().as_millis();
