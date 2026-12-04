@@ -248,14 +248,16 @@ extern "C" fn host_register_command(
     let desc_str = unsafe { NativeServerPluginMetadata::str_from_raw(desc, desc_len) };
     let aliases_str = unsafe { NativeServerPluginMetadata::str_from_raw(aliases, aliases_len) };
 
-    let plugin_name = ctx.get_metadata().name.to_ascii_lowercase();
+    let plugin_name = &ctx.get_metadata().name;
     let perm_node = format!("{plugin_name}:command.{name_str}");
     let default = if op_only != 0 {
         PermissionDefault::Op(PermissionLvl::Four)
     } else {
         PermissionDefault::Allow
     };
-    let _ = ctx.register_permission(Permission::new(&perm_node, desc_str, default));
+    if let Err(err) = ctx.register_permission(Permission::new(&perm_node, desc_str, default)) {
+        tracing::warn!("[{plugin_name}] Failed to register permission '{perm_node}': {err}");
+    }
 
     let alias_list: Vec<String> = aliases_str
         .split(',')
