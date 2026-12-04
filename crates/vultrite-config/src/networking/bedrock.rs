@@ -23,8 +23,10 @@ pub struct BedrockAuthenticationConfig {
 #[serde(default)]
 pub struct NetherNetConfig {
     /// Whether clients may connect using `NetherNet`.
+    #[serde(skip_serializing)]
     pub enabled: bool,
     /// TCP signaling and shared UDP status/ICE address.
+    #[serde(skip_serializing)]
     pub address: SocketAddr,
     /// Optional public IP advertised when the ICE address is behind NAT.
     #[serde(with = "optional_ip")]

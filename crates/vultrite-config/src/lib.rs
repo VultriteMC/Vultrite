@@ -6,10 +6,10 @@
 use fun::FunConfig;
 
 use logging::LoggingConfig;
-use vultrite_util::world_seed::Seed;
-use vultrite_util::{Difficulty, GameMode, PermissionLvl, random};
 use recipe::RecipeConfig;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use vultrite_util::world_seed::Seed;
+use vultrite_util::{Difficulty, GameMode, PermissionLvl, random};
 
 use std::path::PathBuf;
 use std::{fs, num::NonZero, path::Path};
@@ -96,8 +96,16 @@ pub struct VultriteConfig {
 }
 
 impl LoadConfiguration for VultriteConfig {
+    fn migrate_toml(value: &mut toml::Value) -> bool {
+        NetworkingConfig::migrate_legacy(value)
+    }
+
     fn get_path() -> &'static Path {
         Path::new("vultrite.toml")
+    }
+
+    fn post_load(&mut self) {
+        self.advanced.networking.sync_unified();
     }
 
     fn validate(&self) {
@@ -316,7 +324,7 @@ pub trait LoadConfiguration {
 
         let path = config_dir.join(Self::get_path());
 
-        let config = if path.exists() {
+        let mut config = if path.exists() {
             let file_content = match fs::read_to_string(&path) {
                 Ok(content) => content,
                 Err(err) => {
@@ -346,9 +354,7 @@ pub trait LoadConfiguration {
                     || path.display().to_string(),
                     |f| f.to_string_lossy().into_owned(),
                 );
-                println!(
-                    "{file_name} updated automatically with new configuration options."
-                );
+                println!("{file_name} updated automatically with new configuration options.");
                 match toml::to_string_pretty(&merged_config) {
                     Ok(toml_str) => {
                         if let Err(err) = fs::write(&path, toml_str) {
@@ -394,6 +400,7 @@ pub trait LoadConfiguration {
             content
         };
 
+        config.post_load();
         config.validate();
         config
     }
@@ -402,10 +409,11 @@ pub trait LoadConfiguration {
     ///
     /// Returns the merged configuration and a flag indicating if any values were filled.
     #[must_use]
-    fn merge_with_default_toml(parsed_toml: toml::Value) -> (Self, bool)
+    fn merge_with_default_toml(mut parsed_toml: toml::Value) -> (Self, bool)
     where
         Self: Sized + Default + Serialize + DeserializeOwned,
     {
+        let migrated = Self::migrate_toml(&mut parsed_toml);
         let default_config = Self::default();
 
         let Ok(default_toml_value) = toml::Value::try_from(&default_config) else {
@@ -414,7 +422,7 @@ pub trait LoadConfiguration {
 
         let (merged_value, changed) = Self::merge_toml_values(default_toml_value, parsed_toml);
 
-        let config = match merged_value.try_into() {
+        let mut config: Self = match merged_value.try_into() {
             Ok(config) => config,
             Err(err) => {
                 error!(
@@ -428,7 +436,8 @@ pub trait LoadConfiguration {
             }
         };
 
-        (config, changed)
+        config.post_load();
+        (config, changed || migrated)
     }
 
     /// Merge two TOML values recursively.
@@ -467,6 +476,14 @@ pub trait LoadConfiguration {
 
     /// Returns the path to the configuration file relative to the config directory.
     fn get_path() -> &'static Path;
+
+    /// Normalize legacy configuration values before merging defaults.
+    fn migrate_toml(_value: &mut toml::Value) -> bool {
+        false
+    }
+
+    /// Optional hook called immediately after loading/merging, before [`Self::validate`].
+    fn post_load(&mut self) {}
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
@@ -537,5 +554,129 @@ default_level_name = "my-precious-world"
         assert!(on_disk.contains("my-precious-world"), "{on_disk}");
         assert!(on_disk.contains("allow_nether"), "{on_disk}");
         assert!(on_disk.contains("vultrite_proxy"), "{on_disk}");
+        assert!(!on_disk.contains("[networking.java]"), "{on_disk}");
+        assert!(!on_disk.contains("[networking.bedrock]"), "{on_disk}");
+    }
+
+    #[test]
+    fn legacy_networking_migrates_without_losing_settings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(VultriteConfig::get_path());
+        fs::write(
+            &path,
+            r#"
+[networking.java]
+address = "0.0.0.0:25566"
+online_mode = false
+max_players = 500
+motd = "Legacy server"
+[networking.java.compression]
+threshold = 1024
+[networking.bedrock]
+enabled = false
+username_prefix = "."
+chunk_caching = false
+[networking.bedrock.authentication]
+connect_timeout = 9000
+[networking.bedrock.nethernet]
+address = "0.0.0.0:19133"
+external_ip = "203.0.113.7"
+identity_key = "custom-key.der"
+"#,
+        )
+        .expect("write config");
+
+        for _ in 0..2 {
+            let config = VultriteConfig::load(dir.path());
+            let network = &config.advanced.networking;
+            assert_eq!(network.java.address.port(), 25566);
+            assert_eq!(network.bedrock.nethernet.address.port(), 19133);
+            assert!(!network.java.online_mode);
+            assert!(!network.bedrock.online_mode);
+            assert_eq!(network.bedrock.max_players, 500);
+            assert_eq!(network.bedrock.motd, "Legacy server");
+            assert_eq!(network.java.compression.info.threshold, 1024);
+            assert_eq!(network.bedrock.compression.info.threshold, 1024);
+            assert!(!network.bedrock.enabled);
+            assert!(!network.bedrock.nethernet.enabled);
+            assert!(!network.bedrock.chunk_caching);
+            assert_eq!(network.bedrock.username_prefix, ".");
+            assert_eq!(network.bedrock.authentication.connect_timeout, 9000);
+            assert_eq!(
+                network.bedrock.nethernet.external_ip.unwrap().to_string(),
+                "203.0.113.7"
+            );
+            assert_eq!(
+                network.bedrock.nethernet.identity_key,
+                std::path::PathBuf::from("custom-key.der")
+            );
+            let on_disk = fs::read_to_string(&path).unwrap();
+            assert!(!on_disk.contains("[networking.java"), "{on_disk}");
+            assert!(!on_disk.contains("[networking.bedrock]"), "{on_disk}");
+        }
+    }
+
+    #[test]
+    fn unified_networking_takes_precedence_over_legacy_settings() {
+        let parsed = toml::from_str(
+            r#"
+[networking]
+max_players = 100
+[networking.java]
+max_players = 200
+motd = "Java"
+[networking.bedrock]
+max_players = 300
+motd = "Bedrock"
+"#,
+        )
+        .unwrap();
+        let (config, changed) = VultriteConfig::merge_with_default_toml(parsed);
+        assert!(changed);
+        assert_eq!(config.advanced.networking.java.max_players, 100);
+        assert_eq!(config.advanced.networking.bedrock.max_players, 100);
+        assert_eq!(config.advanced.networking.bedrock.motd, "Java");
+    }
+
+    #[test]
+    fn unified_networking_syncs_to_both_java_and_bedrock() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(VultriteConfig::get_path());
+        fs::write(
+            &path,
+            r#"
+[networking]
+java_address = "0.0.0.0:25566"
+bedrock_address = "0.0.0.0:19133"
+online_mode = false
+max_players = 500
+view_distance = 12
+simulation_distance = 6
+motd = "Unified Vultrite"
+"#,
+        )
+        .expect("write config");
+
+        let config = VultriteConfig::load(dir.path());
+        assert!(!config.advanced.networking.java.online_mode);
+        assert!(!config.advanced.networking.bedrock.online_mode);
+        assert_eq!(config.advanced.networking.java.max_players, 500);
+        assert_eq!(config.advanced.networking.bedrock.max_players, 500);
+        assert_eq!(config.advanced.networking.java.motd, "Unified Vultrite");
+        assert_eq!(config.advanced.networking.bedrock.motd, "Unified Vultrite");
+        assert_eq!(
+            config.advanced.networking.java.address.to_string(),
+            "0.0.0.0:25566"
+        );
+        assert_eq!(
+            config
+                .advanced
+                .networking
+                .bedrock
+                .nethernet
+                .address
+                .to_string(),
+            "0.0.0.0:19133"
+        );
     }
 }

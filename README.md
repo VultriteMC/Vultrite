@@ -44,6 +44,37 @@ cargo run -p vultrite --bin vultrite
 ```
 Ou execute diretamente o binário gerado em `target/debug/vultrite.exe` (ou `target/release/vultrite.exe`).
 
+## Configuração de Rede
+
+As opções comuns de Java e Bedrock ficam juntas em `vultrite.toml`:
+
+```toml
+[networking]
+java_enabled = true
+java_address = "0.0.0.0:25565"
+bedrock_enabled = true
+bedrock_address = "0.0.0.0:19132"
+online_mode = true
+encryption = true
+max_players = 10000
+view_distance = 10
+simulation_distance = 8
+keep_alive_time = 15
+motd = "Meu servidor Vultrite"
+```
+
+Compressão e limites de pacotes também são compartilhados em
+`[networking.compression]` e `[networking.packet_limiter]`. Opções específicas
+continuam disponíveis em `[networking.authentication]`,
+`[networking.bedrock_authentication]` e `[networking.nethernet]`.
+`encryption` e `keep_alive_time` controlam o protocolo Java; o transporte Bedrock
+gerencia esses mecanismos separadamente.
+
+As antigas seções `[networking.java]` e `[networking.bedrock]` são migradas
+automaticamente ao iniciar. Valores já definidos em `[networking]` têm prioridade;
+para opções compartilhadas antigas, os valores Java têm prioridade sobre os
+Bedrock. Endereços, opções de transporte e autenticação são preservados.
+
 ## Estrutura do Projeto
 
 - `crates/vultrite` — Binário principal do servidor (`vultrite.exe`).
