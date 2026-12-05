@@ -4,7 +4,7 @@
 
 # Vultrite MC
 
-**Servidor de Minecraft escrito em Rust, focado em máxima performance, eficiência e personalização.**
+**A Minecraft server written in Rust, built for performance, efficiency, and customization.**
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-purple.svg)](LICENSE)
 
@@ -12,41 +12,46 @@
 
 ---
 
-## Sobre o Projeto
+## About
 
-O **Vultrite MC** é um servidor de Minecraft de alta performance construído em Rust, desenvolvido para entregar ticks estáveis, baixo consumo de memória e escalabilidade multi-thread para Java Edition e Bedrock Edition.
+**Vultrite MC** supports Minecraft Java Edition and Bedrock Edition and aims to keep tick times stable and memory usage low while scaling across threads.
 
-## Principais Recursos
+## Features
 
-- **Alta Performance em Rust:** Arquitetura multi-thread usando Tokio (rede, I/O assíncrono e eventos) e Rayon (geração de chunks e iluminação paralela).
-- **Java & Bedrock Edition:** Suporte moderno de protocolo com compressão, criptografia e proxies (BungeeCord, BungeeGuard e Velocity).
-- **Sistema de Plugins (Wasm):** Host WebAssembly isolado com API dedicada (`vultrite-plugin-api` e `vultrite-plugin-wit`).
-- **Configuração Simples:** Arquivos TOML limpos e customizáveis para rede, mundo e comportamento do servidor.
+- Tokio handles networking, asynchronous I/O, and events. Rayon parallelizes chunk generation and lighting.
+- Java and Bedrock protocol support includes compression, encryption, and proxy support for BungeeCord, BungeeGuard, and Velocity.
+- An isolated WebAssembly plugin host uses a dedicated API (`vultrite-plugin-api` and `vultrite-plugin-wit`).
+- TOML files configure networking, worlds, and server behavior.
 
-## Como Compilar e Executar
+## Build and Run
 
-### Requisitos
-- [Rust](https://www.rust-lang.org/) (a versão exata é gerenciada automaticamente via `rust-toolchain.toml`)
+### Requirements
 
-### Build de Desenvolvimento (rápido para testes)
+- [Rust](https://www.rust-lang.org/). The `rust-toolchain.toml` file selects the required version automatically.
+
+### Development Build
+
 ```sh
 cargo build -p vultrite --bin vultrite
 ```
 
-### Build de Produção (otimizado)
+### Optimized Release Build
+
 ```sh
 cargo build --release -p vultrite --bin vultrite
 ```
 
-### Executar o Servidor
+### Run the Server
+
 ```sh
 cargo run -p vultrite --bin vultrite
 ```
-Ou execute diretamente o binário gerado em `target/debug/vultrite.exe` (ou `target/release/vultrite.exe`).
 
-## Configuração de Rede
+On Windows, you can also run the executable directly from `target/debug/vultrite.exe` or `target/release/vultrite.exe`.
 
-As opções comuns de Java e Bedrock ficam juntas em `vultrite.toml`:
+## Network Configuration
+
+Java Edition and Bedrock Edition share network settings in `vultrite.toml`.
 
 ```toml
 [networking]
@@ -60,36 +65,40 @@ max_players = 10000
 view_distance = 10
 simulation_distance = 8
 keep_alive_time = 15
-motd = "Meu servidor Vultrite"
+motd = "My Vultrite server"
 ```
 
-Compressão e limites de pacotes também são compartilhados em
-`[networking.compression]` e `[networking.packet_limiter]`. Opções específicas
-continuam disponíveis em `[networking.authentication]`,
-`[networking.bedrock_authentication]` e `[networking.nethernet]`.
-`encryption` e `keep_alive_time` controlam o protocolo Java; o transporte Bedrock
-gerencia esses mecanismos separadamente.
+Both editions use `[networking.compression]` and `[networking.packet_limiter]`.
+Individual settings are available under `[networking.authentication]`,
+`[networking.bedrock_authentication]`, and `[networking.nethernet]`.
+The `encryption` and `keep_alive_time` settings apply to Java Edition. The Bedrock
+transport manages encryption and keep-alive separately.
 
-As antigas seções `[networking.java]` e `[networking.bedrock]` são migradas
-automaticamente ao iniciar. Valores já definidos em `[networking]` têm prioridade;
-para opções compartilhadas antigas, os valores Java têm prioridade sobre os
-Bedrock. Endereços, opções de transporte e autenticação são preservados.
+On startup, the server automatically migrates the legacy `[networking.java]` and
+`[networking.bedrock]` sections. Existing values in `[networking]` take precedence.
+For legacy settings shared by both editions, Java values take precedence over
+Bedrock values. The migration preserves addresses, transport settings, and
+authentication settings.
 
-## Estrutura do Projeto
+## Project Structure
 
-- [Documentação do Vultrite](https://github.com/VultriteMC/Vultrite-Docs).
-- Templates de plugins [nativo](https://github.com/VultriteMC/Vultrite-Plugin-Template-native) e [Wasm](https://github.com/VultriteMC/Vultrite-Plugin-Template-wasm).
-- `crates/vultrite` — Binário principal do servidor (`vultrite.exe`).
-- `crates/vultrite-core` — Núcleo do servidor (entidades, blocos, itens, comandos, rede e tick).
-- `crates/vultrite-world` — Carregamento, geração, iluminação e salvamento de chunks.
-- `crates/vultrite-protocol` — Pacotes e codecs de rede (Java e Bedrock).
-- `crates/vultrite-config` — Configurações do servidor.
-- `crates/vultrite-wasm-host*` & `crates/vultrite-plugin-*` — Sistema e API de plugins WebAssembly.
-- `tools/` — Utilitários de codegen, fuzzer e bot de teste.
-- `assets/` — Dados do jogo, ícones e recursos do servidor.
+- [Vultrite documentation](https://github.com/VultriteMC/Vultrite-Docs).
+- [Native plugin template](https://github.com/VultriteMC/Vultrite-Plugin-Template-native) and [Wasm plugin template](https://github.com/VultriteMC/Vultrite-Plugin-Template-wasm).
+- `crates/vultrite` builds the server executable (`vultrite.exe` on Windows).
+- `crates/vultrite-core` implements entities, blocks, items, commands, networking, and the tick loop.
+- `crates/vultrite-world` handles chunk loading, generation, lighting, and saving.
+- `crates/vultrite-protocol` defines network packets and codecs for Java Edition and Bedrock Edition.
+- `crates/vultrite-config` defines the server configuration.
+- `crates/vultrite-wasm-host*` and `crates/vultrite-plugin-*` contain the WebAssembly plugin host and API.
+- `tools/` contains code generation tools, a fuzzer, and a test bot.
+- `assets/` contains game data, icons, and server resources.
 
-## Licença e Créditos
+## Contributing
 
-- **Vultrite MC** é distribuído sob a licença **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)**.
-- As crates de API de plugins (`vultrite-plugin-api`, `vultrite-plugin-api-v0_2`, `vultrite-plugin-wit` e `vultrite-plugin-utils`) são licenciadas sob **MIT OR Apache-2.0**.
-- **Base e Créditos:** Este projeto é um fork modificado baseado no **[Pumpkin (Pumpkin-MC)](https://github.com/Pumpkin-MC/Pumpkin)**. Consulte o arquivo [NOTICE](NOTICE) e [assets/NOTICE.md](assets/NOTICE.md) para detalhes completos de atribuição e licenças de terceiros.
+See the [contribution guide](CONTRIBUTING.md) for development setup, bug reports, and pull requests.
+
+## License and Credits
+
+- Vultrite MC is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).
+- The plugin API crates (`vultrite-plugin-api`, `vultrite-plugin-api-v0_2`, `vultrite-plugin-wit`, and `vultrite-plugin-utils`) are licensed under **MIT OR Apache-2.0**.
+- Vultrite MC is a fork of [Pumpkin (Pumpkin-MC)](https://github.com/Pumpkin-MC/Pumpkin). See [NOTICE](NOTICE) and [assets/NOTICE.md](assets/NOTICE.md) for attribution and third-party licenses.
