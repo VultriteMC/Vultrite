@@ -11,6 +11,7 @@ use vultrite_util::text::color::NamedColor;
 
 use crate::{
     command::{
+        CommandSender,
         argument_builder::{ArgumentBuilder, argument, command},
         argument_types::client_parsed::MessageArgumentType,
         context::command_context::CommandContext,
@@ -218,10 +219,21 @@ extern "C" fn host_get_player_locale(
     n
 }
 
-struct CAbiNoopCommandExecutor;
+type ConsoleCommandFn = extern "C" fn(*const u8, usize) -> u8;
 
-impl CommandExecutor for CAbiNoopCommandExecutor {
-    fn execute(&self, _context: &CommandContext) -> CommandExecutorResult {
+#[derive(Clone, Copy)]
+struct CAbiCommandExecutor(Option<ConsoleCommandFn>);
+
+impl CommandExecutor for CAbiCommandExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        if let Some(callback) = self.0
+            && matches!(&context.source.output, CommandSender::Console)
+        {
+            let args = context
+                .get_argument::<String>("args")
+                .map_or("", String::as_str);
+            return Ok(i32::from(callback(args.as_ptr(), args.len())));
+        }
         Ok(1)
     }
 }
@@ -235,6 +247,39 @@ extern "C" fn host_register_command(
     aliases: *const u8,
     aliases_len: usize,
     op_only: u8,
+) {
+    register_native_command(
+        ctx, name, name_len, desc, desc_len, aliases, aliases_len, op_only, None,
+    );
+}
+
+extern "C" fn host_register_console_command(
+    ctx: *const c_void,
+    name: *const u8,
+    name_len: usize,
+    desc: *const u8,
+    desc_len: usize,
+    aliases: *const u8,
+    aliases_len: usize,
+    op_only: u8,
+    callback: ConsoleCommandFn,
+) {
+    register_native_command(
+        ctx, name, name_len, desc, desc_len, aliases, aliases_len, op_only, Some(callback),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_native_command(
+    ctx: *const c_void,
+    name: *const u8,
+    name_len: usize,
+    desc: *const u8,
+    desc_len: usize,
+    aliases: *const u8,
+    aliases_len: usize,
+    op_only: u8,
+    console_callback: Option<ConsoleCommandFn>,
 ) {
     if ctx.is_null() {
         return;
@@ -264,9 +309,10 @@ extern "C" fn host_register_command(
         .filter(|s| !s.is_empty() && s != name_str)
         .collect();
 
+    let executor = CAbiCommandExecutor(console_callback);
     let tree = command(name_str.to_string(), desc_str.to_string())
-        .executes(CAbiNoopCommandExecutor)
-        .then(argument("args", MessageArgumentType).executes(CAbiNoopCommandExecutor));
+        .executes(executor)
+        .then(argument("args", MessageArgumentType).executes(executor));
 
     if alias_list.is_empty() {
         ctx.register_command(tree, perm_node);
@@ -562,6 +608,18 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
 // Optional, versioned exports preserve the layout of the host table.
 type SendJavaChatComponentFn = extern "C" fn(*const c_void, *const u8, usize) -> u8;
 type NativeChatInitFn = extern "C" fn(SendJavaChatComponentFn);
+type RegisterConsoleCommandFn = extern "C" fn(
+    *const c_void,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    *const u8,
+    usize,
+    u8,
+    ConsoleCommandFn,
+);
+type NativeConsoleInitFn = extern "C" fn(RegisterConsoleCommandFn);
 type NativePermissionCheckFn = extern "C" fn(*const u8, usize, *const u8, usize, u8) -> u8;
 type RefreshCommandsFn = extern "C" fn(*const c_void, *const u8, usize);
 type NativePermissionInitFn = extern "C" fn(*const c_void, RefreshCommandsFn);
@@ -672,6 +730,7 @@ struct NativeCAbiPlugin {
     init_fn: NativeServerInitFn,
     unload_fn: Option<NativeServerUnloadFn>,
     chat_init: Option<NativeChatInitFn>,
+    console_init: Option<NativeConsoleInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
     permission_init: Option<NativePermissionInitFn>,
 }
@@ -684,6 +743,7 @@ impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
         let chat_init = self.chat_init;
+        let console_init = self.console_init;
         let permission_check = self.permission_check;
         let permission_init = self.permission_init;
         Box::pin(async move {
@@ -708,6 +768,9 @@ impl Plugin for NativeCAbiPlugin {
             };
             if let Some(init) = chat_init {
                 init(host_send_java_chat_component);
+            }
+            if let Some(init) = console_init {
+                init(host_register_console_command);
             }
             let code = init_fn(api);
             let elapsed_ms = started.elapsed().as_millis();
@@ -799,6 +862,12 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|symbol| *symbol)
                 };
+                let console_init = unsafe {
+                    library
+                        .get::<NativeConsoleInitFn>(b"server_plugin_init_console_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let permission_check = unsafe {
                     library
                         .get::<NativePermissionCheckFn>(b"server_plugin_permission_check_v1\0")
@@ -815,6 +884,7 @@ impl PluginLoader for NativePluginLoader {
                     init_fn,
                     unload_fn,
                     chat_init,
+                    console_init,
                     permission_check,
                     permission_init,
                 });
