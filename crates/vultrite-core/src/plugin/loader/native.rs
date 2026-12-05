@@ -101,8 +101,6 @@ pub struct ServerPluginCallbacks {
             uuid_len: usize,
             ip: *const u8,
             ip_len: usize,
-            vlogin_auth: *const u8,
-            vlogin_auth_len: usize,
             online_mode: u8,
             op_level: u8,
         ),
@@ -362,19 +360,7 @@ extern "C" fn host_kick_player_by_uuid(
 }
 
 struct CAbiJoinHandler(
-    extern "C" fn(
-        *const c_void,
-        *const u8,
-        usize,
-        *const u8,
-        usize,
-        *const u8,
-        usize,
-        *const u8,
-        usize,
-        u8,
-        u8,
-    ),
+    extern "C" fn(*const c_void, *const u8, usize, *const u8, usize, *const u8, usize, u8, u8),
 );
 impl EventRwHandler<PlayerJoinEvent> for CAbiJoinHandler {
     fn handle<'a>(
@@ -388,11 +374,6 @@ impl EventRwHandler<PlayerJoinEvent> for CAbiJoinHandler {
             let name = &p.gameprofile.name;
             let uuid = p.gameprofile.id.to_string();
             let ip = p.client.address().ip().to_string();
-            let props = p.gameprofile.properties.load();
-            let vlogin_auth = props
-                .iter()
-                .find(|prop| prop.name.as_ref() == "vlogin_auth")
-                .map_or("", |prop| prop.value.as_ref());
             let online_mode = u8::from(server.advanced_config.networking.java.online_mode);
             let op_level = p.permission_lvl.load() as u8;
             cb(
@@ -403,8 +384,6 @@ impl EventRwHandler<PlayerJoinEvent> for CAbiJoinHandler {
                 uuid.len(),
                 ip.as_ptr(),
                 ip.len(),
-                vlogin_auth.as_ptr(),
-                vlogin_auth.len(),
                 online_mode,
                 op_level,
             );
@@ -559,7 +538,7 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
     }
 }
 
-// Optional, versioned exports preserve the layout of the existing ABI v10 host table.
+// Optional, versioned exports preserve the layout of the host table.
 type NativePermissionCheckFn = extern "C" fn(*const u8, usize, *const u8, usize, u8) -> u8;
 type RefreshCommandsFn = extern "C" fn(*const c_void, *const u8, usize);
 type NativePermissionInitFn = extern "C" fn(*const c_void, RefreshCommandsFn);
