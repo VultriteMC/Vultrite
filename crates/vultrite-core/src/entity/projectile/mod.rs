@@ -6,6 +6,7 @@ use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use crossbeam::atomic::AtomicCell;
 use vultrite_data::BlockDirection;
+use vultrite_data::entity::EntityType;
 use vultrite_data::game_event::GameEvent;
 use vultrite_data::tag::{self, Taggable};
 use vultrite_nbt::compound::NbtCompound;
@@ -599,6 +600,8 @@ pub fn get_hit_result_on_move_vector(
 /// Every entity and player whose box touches `search_box`.
 fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
+    candidates.retain(|target| target.get_entity().entity_type != &EntityType::ENDER_DRAGON);
+    candidates.extend(world.dragon_parts_at_box(search_box));
     candidates.extend(
         world
             .get_players_at_box(search_box)

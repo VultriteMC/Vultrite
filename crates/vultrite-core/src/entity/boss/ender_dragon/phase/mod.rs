@@ -1,6 +1,6 @@
 use crate::entity::boss::ender_dragon::EnderDragonEntity;
-use vultrite_util::math::vector3::Vector3;
 use std::sync::Arc;
+use vultrite_util::math::vector3::Vector3;
 
 mod charging;
 mod circling;
@@ -37,8 +37,16 @@ pub trait Phase: Send + Sync {
     fn get_fly_speed(&self) -> f32 {
         0.6
     }
-    fn get_turn_speed(&self) -> f32 {
-        0.1
+    fn get_turn_speed(&self, dragon: &EnderDragonEntity) -> f32 {
+        let speed = dragon
+            .mob_entity
+            .living_entity
+            .entity
+            .velocity
+            .load()
+            .horizontal_length() as f32
+            + 1.0;
+        0.7 / speed.min(40.0) / speed
     }
     fn get_fly_target_location(&self) -> Option<Vector3<f64>> {
         None
@@ -81,11 +89,7 @@ impl EnderDragonPhase {
     pub const fn is_sitting(self) -> bool {
         matches!(
             self,
-            Self::LandingApproach
-                | Self::Landing
-                | Self::SitAttacking
-                | Self::SitBreathing
-                | Self::TakingOff
+            Self::SitAttacking | Self::SitBreathing | Self::Hovering
         )
     }
 

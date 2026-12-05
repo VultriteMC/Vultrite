@@ -1,5 +1,8 @@
 use super::EnderDragonPhase;
-use crate::entity::boss::ender_dragon::EnderDragonEntity;
+use crate::entity::{
+    EntityBase,
+    boss::ender_dragon::{EnderDragonEntity, Vector3Ext},
+};
 
 pub struct SitAttackingPhase;
 
@@ -32,27 +35,22 @@ impl super::Phase for SitAttackingPhase {
                 > 200;
             drop(timer);
 
-            if should_breathe {
+            if should_take_off {
+                let pos = dragon.get_entity().pos.load();
+                if let Some(target) = dragon.find_nearest_player().map(|player| player.position())
+                    && (400.0..=22500.0).contains(&pos.distance_squared(target))
+                {
+                    dragon.start_charge(target);
+                } else {
+                    dragon.set_phase(EnderDragonPhase::TakingOff);
+                }
+            } else if should_breathe {
                 dragon.set_phase(EnderDragonPhase::SitBreathing);
                 *dragon
                     .breathing_timer
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-            } else if should_take_off {
-                dragon.set_phase(EnderDragonPhase::TakingOff);
             }
-        } else {
-            drop(timer);
-        }
-
-        let mut dmg = dragon
-            .sitting_damage_received
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *dmg > 150.0 {
-            *dmg = 0.0;
-            drop(dmg);
-            dragon.set_phase(EnderDragonPhase::TakingOff);
         }
     }
 }

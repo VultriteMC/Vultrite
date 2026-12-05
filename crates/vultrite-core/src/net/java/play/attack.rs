@@ -12,10 +12,6 @@ impl JavaClient {
         let world = player_entity.world.load_full();
 
         let config = &server.advanced_config.pvp;
-        if !config.enabled {
-            return;
-        }
-
         let player_target = world.get_player_by_id(entity_id.0);
         let target: Option<Arc<dyn EntityBase>> = player_target
             .as_ref()
@@ -44,7 +40,7 @@ impl JavaClient {
             return;
         }
         if let Some(player_victim) = &player_target {
-            if player_victim.living_entity.health.load() <= 0.0 {
+            if !config.enabled || player_victim.living_entity.health.load() <= 0.0 {
                 return;
             }
             if config.protect_creative && player_victim.gamemode.load() == GameMode::Creative {

@@ -5377,7 +5377,10 @@ impl World {
 
     /// Gets an entity by an entity id
     pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
+        use crate::entity::boss::ender_dragon::{EnderDragonEntity, PART_COUNT};
+
+        let entities = self.entities.load_full();
+        if let Some(entity) = self.entity_index.by_id(&entities, id) {
             entity_islands::check_reached(id);
             return Some(entity);
         }
@@ -5388,7 +5391,43 @@ impl World {
             entity_islands::check_reached(id);
             return Some(player as Arc<dyn EntityBase>);
         }
+        // Java derives the hitbox IDs from the dragon's spawn ID. Parts are
+        // available for combat without being individually spawned or ticked.
+        for part in 0..PART_COUNT {
+            let owner_id = id.checked_sub(part as i32 + 1)?;
+            if let Some(owner) = self.entity_index.by_id(&entities, owner_id)
+                && !owner.get_entity().is_removed()
+                && let Some(dragon) = owner.cast_any().downcast_ref::<EnderDragonEntity>()
+            {
+                entity_islands::check_reached(owner_id);
+                return Some(dragon.parts[part].clone() as Arc<dyn EntityBase>);
+            }
+        }
         None
+    }
+
+    pub(crate) fn dragon_parts_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+        use crate::entity::boss::ender_dragon::EnderDragonEntity;
+
+        let mut parts = Vec::new();
+        // Tail and head positions lag behind the body during turns and dives.
+        let nearby = self.entity_index.query_types(
+            self.entities.load_full(),
+            aabb.expand_all(16.0),
+            |kind| kind == &EntityType::ENDER_DRAGON,
+        );
+        for owner in nearby {
+            if !owner.get_entity().is_removed()
+                && let Some(dragon) = owner.cast_any().downcast_ref::<EnderDragonEntity>()
+            {
+                parts.extend(
+                    dragon.parts.iter()
+                        .filter(|part| part.entity.bounding_box.load().intersects(aabb))
+                        .map(|part| part.clone() as Arc<dyn EntityBase>),
+                );
+            }
+        }
+        parts
     }
 
     /// Gets a `Player` by a username

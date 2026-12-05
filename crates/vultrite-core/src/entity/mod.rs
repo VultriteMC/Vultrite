@@ -1856,7 +1856,11 @@ impl Entity {
         entity_type: &'static EntityType,
     ) -> Self {
         Self::from_uuid_with_id(
-            CURRENT_ID.fetch_add(1, Relaxed),
+            Self::reserve_ids(if entity_type == &EntityType::ENDER_DRAGON {
+                1 + boss::ender_dragon::PART_COUNT as i32
+            } else {
+                1
+            }),
             entity_uuid,
             world,
             position,

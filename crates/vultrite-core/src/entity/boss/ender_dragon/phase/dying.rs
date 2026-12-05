@@ -32,15 +32,6 @@ impl super::Phase for DyingPhase {
     }
 
     fn tick(&self, dragon: &EnderDragonEntity) {
-        let death_time = {
-            let mut t = dragon
-                .dragon_death_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *t += 1;
-            *t
-        };
-
         let entity = &dragon.mob_entity.living_entity.entity;
         let world = entity.world.load();
         let pos = entity.pos.load();
@@ -72,19 +63,38 @@ impl super::Phase for DyingPhase {
             *target_loc_lock
         };
 
-        // 2. Steer towards target podium and update health matching vanilla doServerTick
-        if let Some(target_pos) = target {
+        // First fly back to the podium, then start the death animation.
+        if dragon.mob_entity.living_entity.health.load() > 0.0
+            && *dragon
+                .dragon_death_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                == 0
+            && let Some(target_pos) = target
+        {
             let dist_sq = pos.distance_squared(target_pos);
             if (100.0..=22500.0).contains(&dist_sq) {
-                dragon.steer_toward(pos, target_pos, 3.0, 0.1);
-                dragon.mob_entity.living_entity.health.store(1.0);
-            } else {
-                dragon.mob_entity.living_entity.health.store(0.0);
+                dragon.steer_toward(
+                    pos,
+                    target_pos,
+                    self.get_fly_speed(),
+                    self.get_turn_speed(dragon),
+                );
+                return;
             }
         }
+        let death_time = {
+            let mut t = dragon
+                .dragon_death_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *t += 1;
+            *t
+        };
 
         // 3. Play death sound at tick 1
         if death_time == 1 {
+            dragon.mob_entity.living_entity.set_health(0.0);
             world.play_sound(Sound::EntityEnderDragonDeath, SoundCategory::Hostile, &pos);
         }
 
@@ -122,7 +132,8 @@ impl super::Phase for DyingPhase {
             ExperienceOrbEntity::spawn(&world, pos, (xp_count as f32 * 0.08) as u32);
         }
 
-        entity.velocity.store(Vector3::new(0.0, 0.1, 0.0));
+        entity.velocity.store(Vector3::default());
+        entity.move_entity(dragon, Vector3::new(0.0, 0.1, 0.0));
 
         // 6. Complete death sequence at DEATH_TIMER_MAX
         if death_time >= DEATH_TIMER_MAX {
