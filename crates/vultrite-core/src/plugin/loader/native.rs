@@ -17,7 +17,7 @@ use crate::{
         node::{CommandExecutor, CommandExecutorResult},
     },
     entity::player::{Player, TitleMode},
-    net::DisconnectReason,
+    net::{ClientPlatform, DisconnectReason},
     plugin::{
         BoxFuture, Context, EventPriority, EventRwHandler, PLUGIN_API_VERSION, PluginFuture,
         api::events::player::{
@@ -324,6 +324,27 @@ extern "C" fn host_send_message(player: *const c_void, msg: *const u8, msg_len: 
     );
 }
 
+/// Sends a JSON text component to Java chat. Returns 0 when the component cannot be sent.
+extern "C" fn host_send_java_chat_component(
+    player: *const c_void,
+    json: *const u8,
+    json_len: usize,
+) -> u8 {
+    if player.is_null() {
+        return 0;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    if !matches!(player.client.as_ref(), ClientPlatform::Java(_)) {
+        return 0;
+    }
+    let json = unsafe { NativeServerPluginMetadata::str_from_raw(json, json_len) };
+    let Ok(component) = serde_json::from_str::<TextComponent>(json) else {
+        return 0;
+    };
+    player.send_system_message(&component);
+    1
+}
+
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {
     if player.is_null() {
         return;
@@ -539,6 +560,8 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
 }
 
 // Optional, versioned exports preserve the layout of the host table.
+type SendJavaChatComponentFn = extern "C" fn(*const c_void, *const u8, usize) -> u8;
+type NativeChatInitFn = extern "C" fn(SendJavaChatComponentFn);
 type NativePermissionCheckFn = extern "C" fn(*const u8, usize, *const u8, usize, u8) -> u8;
 type RefreshCommandsFn = extern "C" fn(*const c_void, *const u8, usize);
 type NativePermissionInitFn = extern "C" fn(*const c_void, RefreshCommandsFn);
@@ -648,6 +671,7 @@ type NativeServerUnloadFn = extern "C" fn();
 struct NativeCAbiPlugin {
     init_fn: NativeServerInitFn,
     unload_fn: Option<NativeServerUnloadFn>,
+    chat_init: Option<NativeChatInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
     permission_init: Option<NativePermissionInitFn>,
 }
@@ -659,6 +683,7 @@ unsafe impl Sync for NativeCAbiPlugin {}
 impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
+        let chat_init = self.chat_init;
         let permission_check = self.permission_check;
         let permission_init = self.permission_init;
         Box::pin(async move {
@@ -681,6 +706,9 @@ impl Plugin for NativeCAbiPlugin {
                 log_message: host_log_message,
                 register_command: host_register_command,
             };
+            if let Some(init) = chat_init {
+                init(host_send_java_chat_component);
+            }
             let code = init_fn(api);
             let elapsed_ms = started.elapsed().as_millis();
             if code == 0 {
@@ -765,6 +793,12 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|s| *s)
                 };
+                let chat_init = unsafe {
+                    library
+                        .get::<NativeChatInitFn>(b"server_plugin_init_chat_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let permission_check = unsafe {
                     library
                         .get::<NativePermissionCheckFn>(b"server_plugin_permission_check_v1\0")
@@ -780,6 +814,7 @@ impl PluginLoader for NativePluginLoader {
                 let plugin: Arc<dyn Plugin> = Arc::new(NativeCAbiPlugin {
                     init_fn,
                     unload_fn,
+                    chat_init,
                     permission_check,
                     permission_init,
                 });
