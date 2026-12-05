@@ -74,11 +74,16 @@ Individual settings are available under `[networking.authentication]`,
 The `encryption` and `keep_alive_time` settings apply to Java Edition. The Bedrock
 transport manages encryption and keep-alive separately.
 
-On startup, the server automatically migrates the legacy `[networking.java]` and
-`[networking.bedrock]` sections. Existing values in `[networking]` take precedence.
-For legacy settings shared by both editions, Java values take precedence over
-Bedrock values. The migration preserves addresses, transport settings, and
-authentication settings.
+On startup, the server adds missing options and registered command permissions to
+`vultrite.toml`, preserving existing values and comments. If the file is missing
+or empty, the server generates a complete default configuration. Use
+`cargo run -p vultrite --bin vultrite -- --init-settings` to generate or update it
+without starting the server.
+
+The server copies legacy `[networking.java]` and `[networking.bedrock]` values
+into missing unified settings and keeps the original sections. Existing values
+in `[networking]` take precedence. For legacy settings shared by both editions,
+Java values take precedence over Bedrock values.
 
 ## Project Structure
 

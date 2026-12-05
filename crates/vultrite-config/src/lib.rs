@@ -11,9 +11,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use vultrite_util::world_seed::Seed;
 use vultrite_util::{Difficulty, GameMode, PermissionLvl, random};
 
-use std::path::PathBuf;
-use std::{fs, num::NonZero, path::Path};
-use tracing::{debug, error, warn};
+use std::{
+    fs,
+    io::{self, Write},
+    num::NonZero,
+    path::{Path, PathBuf},
+};
+use toml_edit::{DocumentMut, TableLike};
+use tracing::{error, warn};
 
 /// Fun and experimental configuration options.
 pub mod fun;
@@ -101,44 +106,25 @@ impl VultriteConfig {
     pub fn sync_permission_catalog(
         config_dir: &Path,
         registry: &vultrite_util::permission::PermissionRegistry,
-    ) -> std::io::Result<()> {
-        use std::io::{Error, ErrorKind, Write};
+    ) -> io::Result<()> {
+        let path = config_dir.join(Self::get_path());
+        let original = read_config(&path)?;
+        let (_, mut settings) = complete_config::<Self>(original.as_deref().unwrap_or_default())?;
 
-        let path = fs::canonicalize(config_dir.join(Self::get_path()))?;
-        let original = fs::read_to_string(&path)?;
-        let mut config: toml::Value = toml::from_str(&original).map_err(Error::other)?;
-        // The normal loader falls back to defaults for invalid on-disk settings.
-        // Do not rewrite a file that the server could not load successfully.
-        config.clone().try_into::<Self>().map_err(Error::other)?;
-
-        let invalid_table = || Error::new(ErrorKind::InvalidData, "expected a commands table");
-        let permissions = config
-            .as_table_mut()
-            .ok_or_else(invalid_table)?
-            .entry("commands")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-            .as_table_mut()
-            .ok_or_else(invalid_table)?
-            .entry("default_permissions")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-            .as_table_mut()
-            .ok_or_else(invalid_table)?;
-
-        let previous_count = permissions.len();
+        let permissions = settings
+            .get_mut("commands")
+            .and_then(|commands| commands.get_mut("default_permissions"))
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "expected command permissions")
+            })?;
         for permission in registry.get_permissions() {
             permissions
                 .entry(permission.node)
                 .or_insert_with(|| toml::Value::String("inherit".to_owned()));
         }
-        if permissions.len() == previous_count {
-            return Ok(());
-        }
 
-        let updated = toml::to_string_pretty(&config).map_err(Error::other)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(config_dir))?;
-        temporary.as_file().set_permissions(fs::metadata(&path)?.permissions())?;
-        temporary.write_all(updated.as_bytes())?;
-        temporary.persist(path)?;
+        update_config(&path, original.as_deref(), &settings)?;
         Ok(())
     }
 }
@@ -365,88 +351,29 @@ pub trait LoadConfiguration {
     where
         Self: Sized + Default + Serialize + DeserializeOwned,
     {
-        if !config_dir.exists() {
-            debug!("creating new config root folder");
-            let _ = fs::create_dir(config_dir);
-        }
-
         let path = config_dir.join(Self::get_path());
-
-        let mut config = if path.exists() {
-            let file_content = match fs::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) => {
-                    error!(
-                        "Couldn't read configuration file at {}: {err}",
+        let loaded = read_config(&path).and_then(|original| {
+            let (config, settings) =
+                complete_config::<Self>(original.as_deref().unwrap_or_default())?;
+            match update_config(&path, original.as_deref(), &settings) {
+                Ok(true) if original.is_some() => {
+                    println!(
+                        "{} updated automatically with new configuration options.",
                         path.display()
                     );
-                    return Self::default();
                 }
-            };
-
-            let parsed_toml_value: toml::Value = match toml::from_str(&file_content) {
-                Ok(val) => val,
-                Err(err) => {
-                    error!(
-                        "Couldn't parse TOML at {}. Reason: {err}. Using default config.",
-                        path.display()
-                    );
-                    return Self::default();
-                }
-            };
-
-            let (merged_config, changed) = Self::merge_with_default_toml(parsed_toml_value);
-
-            if changed {
-                let file_name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |f| f.to_string_lossy().into_owned(),
-                );
-                println!("{file_name} updated automatically with new configuration options.");
-                match toml::to_string_pretty(&merged_config) {
-                    Ok(toml_str) => {
-                        if let Err(err) = fs::write(&path, toml_str) {
-                            warn!(
-                                "Couldn't write merged config to {}. Reason: {}",
-                                path.display(),
-                                err
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        warn!(
-                            "Couldn't serialize merged config for {}. Reason: {}",
-                            path.display(),
-                            err
-                        );
-                    }
-                }
+                Err(err) => warn!("Couldn't update config at {}: {err}", path.display()),
+                Ok(_) => {}
             }
-
-            merged_config
-        } else {
-            let content = Self::default();
-            match toml::to_string(&content) {
-                Ok(toml_str) => {
-                    if let Err(err) = fs::write(&path, toml_str) {
-                        warn!(
-                            "Couldn't write default config to {:?}. Reason: {}",
-                            path.display(),
-                            err
-                        );
-                    }
-                }
-                Err(err) => {
-                    warn!(
-                        "Couldn't serialize default config for {:?}. Reason: {}",
-                        path.display(),
-                        err
-                    );
-                }
-            }
-
-            content
-        };
+            Ok(config)
+        });
+        let mut config = loaded.unwrap_or_else(|err| {
+            error!(
+                "Couldn't load config at {}: {err}. Using defaults.",
+                path.display()
+            );
+            Self::default()
+        });
 
         config.post_load();
         config.validate();
@@ -457,69 +384,36 @@ pub trait LoadConfiguration {
     ///
     /// Returns the merged configuration and a flag indicating if any values were filled.
     #[must_use]
-    fn merge_with_default_toml(mut parsed_toml: toml::Value) -> (Self, bool)
+    fn merge_with_default_toml(parsed_toml: toml::Value) -> (Self, bool)
     where
         Self: Sized + Default + Serialize + DeserializeOwned,
     {
-        let migrated = Self::migrate_toml(&mut parsed_toml);
-        let default_config = Self::default();
-
-        let Ok(default_toml_value) = toml::Value::try_from(&default_config) else {
-            return (default_config, false);
-        };
-
-        let (merged_value, changed) = Self::merge_toml_values(default_toml_value, parsed_toml);
-
-        let mut config: Self = match merged_value.try_into() {
-            Ok(config) => config,
+        match config_with_defaults::<Self>(parsed_toml) {
+            Ok((mut config, _, changed)) => {
+                config.post_load();
+                (config, changed)
+            }
             Err(err) => {
                 error!(
-                    "Couldn't apply the values in {}. Reason: {err}. Using default config.",
+                    "Couldn't apply the values in {}: {err}. Using defaults.",
                     Self::get_path().display()
                 );
-                // Report nothing as changed. `load` writes the merged config
-                // back when something did, which here would replace the file
-                // we just failed to make sense of with plain defaults.
-                return (Self::default(), false);
+                (Self::default(), false)
             }
-        };
-
-        config.post_load();
-        (config, changed || migrated)
+        }
     }
 
     /// Merge two TOML values recursively.
     ///
     /// Base is treated as default; overlay overwrites values.
     #[must_use]
-    fn merge_toml_values(base: toml::Value, overlay: toml::Value) -> (toml::Value, bool) {
-        match (base, overlay) {
-            (toml::Value::Table(mut base_table), toml::Value::Table(overlay_table)) => {
-                let mut changed = false;
-
-                for key in base_table.keys() {
-                    if !overlay_table.contains_key(key) {
-                        changed = true;
-                        break;
-                    }
-                }
-
-                for (key, overlay_value) in overlay_table {
-                    if let Some(base_value) = base_table.get(&key).cloned() {
-                        let (merged_value, value_changed) =
-                            Self::merge_toml_values(base_value, overlay_value);
-                        base_table.insert(key, merged_value);
-                        if value_changed {
-                            changed = true;
-                        }
-                    } else {
-                        base_table.insert(key, overlay_value);
-                    }
-                }
-                (toml::Value::Table(base_table), changed)
-            }
-            (_, overlay) => (overlay, false),
-        }
+    fn merge_toml_values(base: toml::Value, mut overlay: toml::Value) -> (toml::Value, bool) {
+        let (toml::Value::Table(base), Some(table)) = (base, overlay.as_table_mut()) else {
+            // Scalar values and arrays are kept as supplied by the user.
+            return (overlay, false);
+        };
+        let changed = add_table_defaults(base, table);
+        (overlay, changed)
     }
 
     /// Returns the path to the configuration file relative to the config directory.
@@ -535,6 +429,140 @@ pub trait LoadConfiguration {
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
+}
+
+// Match accepted Serde aliases so filling a newer spelling cannot create a duplicate field.
+fn canonical_setting_name(key: &str) -> &str {
+    match key {
+        "accepts-transfers" => "accepts_transfers",
+        "allow-flight" => "allow_flight",
+        "chat-spam-threshold-seconds" => "chat_spam_threshold_seconds",
+        "command-spam-threshold-seconds" => "command_spam_threshold_seconds",
+        "keep-alive-time" | "keep_alive_interval" | "keep-alive-interval" => "keep_alive_time",
+        "fallback_urls" => "fallbacks",
+        "profile_by_name_fallback_urls" => "profile_by_name_fallbacks",
+        "profile_by_uuid_fallback_urls" => "profile_by_uuid_fallbacks",
+        "max-packet-rate" => "max_packet_rate",
+        "burst-capacity" => "burst_capacity",
+        "kick-message" => "kick_message",
+        "page-max" => "page_max",
+        "total-multiplier" => "total_multiplier",
+        other => other,
+    }
+}
+
+fn add_table_defaults(base: toml::Table, table: &mut toml::Table) -> bool {
+    let mut changed = false;
+    for (key, default) in base {
+        let canonical = canonical_setting_name(&key);
+        if let Some(existing) = table.get_mut(canonical) {
+            if let (toml::Value::Table(existing), toml::Value::Table(default)) = (existing, default)
+            {
+                changed |= add_table_defaults(default, existing);
+            }
+        } else if !table
+            .keys()
+            .any(|existing| canonical_setting_name(existing) == canonical)
+        {
+            table.insert(key, default);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn complete_config<C: LoadConfiguration + Default + Serialize + DeserializeOwned>(
+    source: &str,
+) -> io::Result<(C, toml::Value)> {
+    let parsed = toml::from_str(source).map_err(io::Error::other)?;
+    let (config, settings, _) = config_with_defaults::<C>(parsed)?;
+    Ok((config, settings))
+}
+
+fn config_with_defaults<C: LoadConfiguration + Default + Serialize + DeserializeOwned>(
+    mut parsed: toml::Value,
+) -> io::Result<(C, toml::Value, bool)> {
+    let migrated = C::migrate_toml(&mut parsed);
+    let defaults = toml::Value::try_from(&C::default()).map_err(io::Error::other)?;
+    let (settings, added) = C::merge_toml_values(defaults, parsed);
+    let config = settings.clone().try_into().map_err(io::Error::other)?;
+    Ok((config, settings, migrated || added))
+}
+
+fn read_config(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn add_missing_settings(target: &mut dyn TableLike, settings: &dyn TableLike) -> bool {
+    let mut changed = false;
+    for (key, value) in settings.iter() {
+        if let Some(existing) = target.get_mut(key) {
+            if let (Some(target), Some(settings)) =
+                (existing.as_table_like_mut(), value.as_table_like())
+            {
+                changed |= add_missing_settings(target, settings);
+            }
+        } else if !target
+            .iter()
+            .any(|(existing, _)| canonical_setting_name(existing) == key)
+        {
+            target.insert(key, value.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn update_config(path: &Path, original: Option<&str>, settings: &toml::Value) -> io::Result<bool> {
+    let completed = toml::to_string_pretty(settings).map_err(io::Error::other)?;
+    let updated = if let Some(original) = original {
+        let mut document = original.parse::<DocumentMut>().map_err(io::Error::other)?;
+        let additions = completed.parse::<DocumentMut>().map_err(io::Error::other)?;
+        if !add_missing_settings(document.as_table_mut(), additions.as_table()) {
+            return Ok(false);
+        }
+        let updated = document.to_string();
+        if original.contains("\r\n") && !original.replace("\r\n", "").contains('\n') {
+            updated.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            updated
+        }
+    } else {
+        completed
+    };
+
+    // Validate the edited document before replacing the original file.
+    toml::from_str::<toml::Value>(&updated).map_err(io::Error::other)?;
+    let destination = if original.is_some() {
+        fs::canonicalize(path)?
+    } else {
+        path.to_owned()
+    };
+    let parent = destination
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(updated.as_bytes())?;
+    if let Some(original) = original {
+        temporary
+            .as_file()
+            .set_permissions(fs::metadata(&destination)?.permissions())?;
+        if fs::read_to_string(&destination)? != original {
+            return Err(io::Error::other(
+                "configuration changed on disk during the update",
+            ));
+        }
+        temporary.persist(destination)?;
+    } else {
+        temporary.persist_noclobber(destination)?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -560,30 +588,51 @@ default_level_name = "my-precious-world"
     #[test]
     fn permission_catalog_adds_missing_nodes_and_keeps_explicit_rules() {
         let registry = PermissionRegistry::new();
-        for node in ["minecraft:command.teleport", "vultrite:command.tps", "example:use"] {
-            registry.register_permission_or_panic(Permission::new(node, "", PermissionDefault::Deny));
+        for node in [
+            "minecraft:command.teleport",
+            "vultrite:command.tps",
+            "example:use",
+        ] {
+            registry.register_permission_or_panic(Permission::new(
+                node,
+                "",
+                PermissionDefault::Deny,
+            ));
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(VultriteConfig::get_path());
-        fs::write(&path, r#"
+        fs::write(
+            &path,
+            r#"
+# Keep this local setting and the permission comments.
 unknown_setting = "preserve me"
 
 [commands.default_permissions]
-"minecraft:command.teleport" = true
+'minecraft:command.teleport'  =  true # allow teleport
 "vultrite:command.tps" = false
 "another-plugin:use" = "inherit"
-"#).unwrap();
+"#,
+        )
+        .unwrap();
 
         VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
         let updated = fs::read_to_string(&path).unwrap();
         let config: VultriteConfig = from_str(&updated).unwrap();
         let commands = &config.advanced.commands;
-        assert_eq!(commands.default_permission("minecraft:command.teleport"), Some(true));
-        assert_eq!(commands.default_permission("vultrite:command.tps"), Some(false));
+        assert_eq!(
+            commands.default_permission("minecraft:command.teleport"),
+            Some(true)
+        );
+        assert_eq!(
+            commands.default_permission("vultrite:command.tps"),
+            Some(false)
+        );
         assert_eq!(commands.default_permission("example:use"), None);
         assert!(updated.contains("\"example:use\" = \"inherit\""));
         assert!(updated.contains("\"another-plugin:use\" = \"inherit\""));
         assert!(updated.contains("unknown_setting = \"preserve me\""));
+        assert!(updated.contains("# Keep this local setting and the permission comments."));
+        assert!(updated.contains("'minecraft:command.teleport'  =  true # allow teleport"));
 
         VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), updated);
@@ -594,7 +643,10 @@ unknown_setting = "preserve me"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(VultriteConfig::get_path());
         fs::write(&path, BAD_FIELD_TYPE).unwrap();
-        assert!(VultriteConfig::sync_permission_catalog(dir.path(), &PermissionRegistry::new()).is_err());
+        assert!(
+            VultriteConfig::sync_permission_catalog(dir.path(), &PermissionRegistry::new())
+                .is_err()
+        );
         assert_eq!(fs::read_to_string(path).unwrap(), BAD_FIELD_TYPE);
     }
 
@@ -649,12 +701,92 @@ unknown_setting = "preserve me"
     }
 
     #[test]
+    fn config_upgrade_keeps_comments_aliases_and_table_styles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(VultriteConfig::get_path());
+        let original = concat!(
+            "# My configuration\r\n",
+            "accepts-transfers  =  false # Keep the old spelling\r\n",
+            "logging.enabled=false\r\n",
+            "commands = { use_console = false, default_permissions = { 'local:use' = true } }\r\n",
+            "\r\n[networking]\r\n",
+            "keep-alive-time = 42\r\n",
+            "max_players = 250\r\n",
+            "\r\n[custom]\r\n",
+            "owner = 'local' # Custom data\r\n",
+        );
+        fs::write(&path, original).unwrap();
+
+        let config = VultriteConfig::load(dir.path());
+        assert!(!config.basic.accepts_transfers);
+        assert!(!config.advanced.logging.enabled);
+        assert!(!config.advanced.commands.use_console);
+        assert_eq!(config.advanced.networking.keep_alive_time, 42);
+        assert_eq!(config.advanced.networking.max_players, 250);
+        let updated = fs::read_to_string(&path).unwrap();
+        for existing in [
+            "# My configuration\r\n",
+            "accepts-transfers  =  false # Keep the old spelling\r\n",
+            "logging.enabled=false\r\n",
+            "commands = { use_console = false,",
+            "'local:use' = true",
+            "[custom]\r\nowner = 'local' # Custom data\r\n",
+        ] {
+            assert!(
+                updated.contains(existing),
+                "missing {existing:?} in {updated}"
+            );
+        }
+        assert!(!updated.replace("\r\n", "").contains('\n'));
+        assert!(updated.contains("default_level_name"));
+        assert!(!updated.contains("accepts_transfers"));
+        assert!(!updated.contains("keep_alive_time"));
+        let parsed: VultriteConfig = from_str(&updated).unwrap();
+        assert!(!parsed.advanced.logging.enabled);
+        let _ = VultriteConfig::load(dir.path());
+        assert_eq!(fs::read_to_string(path).unwrap(), updated);
+    }
+
+    #[test]
+    fn permission_catalog_creates_complete_missing_or_empty_config() {
+        let registry = PermissionRegistry::new();
+        let node = "minecraft:command.teleport";
+        registry.register_permission_or_panic(Permission::new(node, "", PermissionDefault::Deny));
+        for empty_file in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(VultriteConfig::get_path());
+            if empty_file {
+                fs::write(&path, "").unwrap();
+            }
+
+            VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
+            let updated = fs::read_to_string(&path).unwrap();
+            let config: VultriteConfig = from_str(&updated).unwrap();
+            assert!(config.advanced.commands.use_console);
+            assert_eq!(config.advanced.commands.default_permission(node), None);
+            let values: toml::Value = from_str(&updated).unwrap();
+            assert!(values.get("seed").is_some());
+            assert!(values["networking"].get("java_address").is_some());
+            assert_eq!(
+                values["commands"]["default_permissions"][node].as_str(),
+                Some("inherit")
+            );
+
+            let _ = VultriteConfig::load(dir.path());
+            VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), updated);
+        }
+    }
+
+    #[test]
     fn legacy_networking_migrates_without_losing_settings() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(VultriteConfig::get_path());
         fs::write(
             &path,
             r#"
+[networking.compression]
+enabled = false # Use the newer setting without discarding the older threshold.
 [networking.java]
 address = "0.0.0.0:25566"
 online_mode = false
@@ -676,6 +808,7 @@ identity_key = "custom-key.der"
         )
         .expect("write config");
 
+        let mut previous = None;
         for _ in 0..2 {
             let config = VultriteConfig::load(dir.path());
             let network = &config.advanced.networking;
@@ -687,6 +820,7 @@ identity_key = "custom-key.der"
             assert_eq!(network.bedrock.motd, "Legacy server");
             assert_eq!(network.java.compression.info.threshold, 1024);
             assert_eq!(network.bedrock.compression.info.threshold, 1024);
+            assert!(!network.compression.enabled);
             assert!(!network.bedrock.enabled);
             assert!(!network.bedrock.nethernet.enabled);
             assert!(!network.bedrock.chunk_caching);
@@ -701,8 +835,21 @@ identity_key = "custom-key.der"
                 std::path::PathBuf::from("custom-key.der")
             );
             let on_disk = fs::read_to_string(&path).unwrap();
-            assert!(!on_disk.contains("[networking.java"), "{on_disk}");
-            assert!(!on_disk.contains("[networking.bedrock]"), "{on_disk}");
+            assert!(
+                on_disk.contains("[networking.java]\naddress = \"0.0.0.0:25566\""),
+                "{on_disk}"
+            );
+            assert!(
+                on_disk.contains("[networking.bedrock]\nenabled = false"),
+                "{on_disk}"
+            );
+            assert!(
+                on_disk.contains("java_address = \"0.0.0.0:25566\""),
+                "{on_disk}"
+            );
+            if let Some(previous) = previous.replace(on_disk.clone()) {
+                assert_eq!(on_disk, previous);
+            }
         }
     }
 

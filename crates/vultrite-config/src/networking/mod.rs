@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::num::NonZero;
 
-use crate::LANBroadcastConfig;
+use crate::{LANBroadcastConfig, add_table_defaults, canonical_setting_name};
 use bedrock::BedrockConfig;
 use java::JavaConfig;
 
@@ -206,6 +206,7 @@ impl NetworkingConfig {
             let toml::Value::Table(legacy) = legacy else {
                 continue;
             };
+            let mut legacy_settings = toml::Table::new();
             for (key, value) in legacy {
                 let target = match (edition, key.as_str()) {
                     ("java", "enabled") => "java_enabled",
@@ -221,15 +222,23 @@ impl NetworkingConfig {
                         }
                         "nethernet"
                     }
-                    _ => key.as_str(),
+                    _ => canonical_setting_name(&key),
                 };
-                networking.entry(target).or_insert(value);
+                legacy_settings.entry(target).or_insert(value);
             }
+            add_table_defaults(legacy_settings, networking);
         }
         // Keep transport address/enablement in one place in the generated TOML.
         if let Some(toml::Value::Table(transport)) = networking.get_mut("nethernet") {
-            for key in ["enabled", "address"] {
-                changed |= transport.remove(key).is_some();
+            let legacy_transport = [
+                ("bedrock_enabled", transport.remove("enabled")),
+                ("bedrock_address", transport.remove("address")),
+            ];
+            for (target, value) in legacy_transport {
+                if let Some(value) = value {
+                    networking.entry(target).or_insert(value);
+                    changed = true;
+                }
             }
         }
         changed
