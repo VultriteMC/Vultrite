@@ -1,16 +1,85 @@
 use super::util::write_compound_nbt;
 use crate::net::java::anti_xray::CompiledAntiXray;
-use vultrite_data::Block;
+use rustc_hash::FxHashSet;
+use std::io::Write;
+use vultrite_data::{Block, BlockStateId};
 use vultrite_protocol::codec::bit_set::BitSet;
 use vultrite_protocol::codec::var_int::VarInt;
 use vultrite_protocol::ser::NetworkWriteExt;
 use vultrite_protocol::ser::WritingError;
-use vultrite_util::math::position::get_local_cord;
+use vultrite_util::math::position::{BlockPos, get_local_cord};
+use vultrite_util::math::{vector2::Vector2, vector3::Vector3};
 use vultrite_util::version::JavaMinecraftVersion;
 use vultrite_world::chunk::ChunkData;
 use vultrite_world::chunk::format::LightContainer;
-use vultrite_world::chunk::palette::NetworkPalette;
-use std::io::Write;
+use vultrite_world::chunk::palette::{BlockPalette, NetworkPalette};
+use vultrite_world::level::Level;
+
+fn section_block_at(
+    sections: &[BlockPalette],
+    min_y: i32,
+    x: usize,
+    y: i32,
+    z: usize,
+) -> Option<BlockStateId> {
+    let relative_y = usize::try_from(y - min_y).ok()?;
+    sections
+        .get(relative_y / 16)
+        .map(|section| section.get(x, relative_y % 16, z))
+}
+
+struct ChunkBorders {
+    min_y: i32,
+    /// East, west, south and north, in rows of 16 blocks.
+    sides: [Vec<Option<BlockStateId>>; 4],
+}
+
+impl ChunkBorders {
+    fn read(chunk: &ChunkData, cfg: &CompiledAntiXray, level: &Level) -> Self {
+        let min_y = cfg.min_y.max(chunk.section.min_y);
+        let max_y = cfg.max_y.min(chunk.section.min_y + chunk.section.count as i32 * 16 - 1);
+        let offsets = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let sides = std::array::from_fn(|side| {
+            let (dx, dz) = offsets[side];
+            let neighbor = Vector2::new(chunk.x + dx, chunk.z + dz);
+            level
+                .read_chunk_sync(&neighbor, |chunk| {
+                    let sections = chunk.section.block_sections.read().ok()?;
+                    let mut blocks = Vec::new();
+                    for y in min_y..=max_y {
+                        for offset in 0..16 {
+                            let (x, z) = match side {
+                                0 => (0, offset),
+                                1 => (15, offset),
+                                2 => (offset, 0),
+                                _ => (offset, 15),
+                            };
+                            blocks.push(section_block_at(&sections, chunk.section.min_y, x, y, z));
+                        }
+                    }
+                    Some(blocks)
+                })
+                .flatten()
+                .unwrap_or_default()
+        });
+        Self { min_y, sides }
+    }
+
+    fn get(&self, x: i32, y: i32, z: i32) -> Option<BlockStateId> {
+        let (side, offset) = match (x, z) {
+            (16, 0..=15) => (0, z),
+            (-1, 0..=15) => (1, z),
+            (0..=15, 16) => (2, x),
+            (0..=15, -1) => (3, x),
+            _ => return None,
+        };
+        let row = usize::try_from(y - self.min_y).ok()?;
+        self.sides[side]
+            .get(row * 16 + offset as usize)
+            .copied()
+            .flatten()
+    }
+}
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
 pub fn write_chunk_data(
@@ -18,7 +87,7 @@ pub fn write_chunk_data(
     write: impl Write,
     version: &JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
-    write_chunk_data_with_anti_xray(chunk, write, version, None)
+    write_chunk_data_with_anti_xray(chunk, write, version, None, None)
 }
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+, optionally applying
@@ -30,6 +99,7 @@ pub fn write_chunk_data_with_anti_xray(
     mut write: impl Write,
     version: &JavaMinecraftVersion,
     anti_xray_cfg: Option<&CompiledAntiXray>,
+    level: Option<&Level>,
 ) -> Result<(), WritingError> {
     write.write_i32_be(chunk.x)?;
     write.write_i32_be(chunk.z)?;
@@ -83,6 +153,12 @@ pub fn write_chunk_data_with_anti_xray(
     }
     drop(heightmaps);
 
+    let anti_xray_cfg = anti_xray_cfg.filter(|cfg| cfg.enabled);
+    // Snapshot adjacent faces before locking the chunk being encoded.
+    let borders = anti_xray_cfg
+        .zip(level)
+        .map(|(cfg, level)| ChunkBorders::read(chunk, cfg, level));
+    let mut concealed_block_entities = FxHashSet::default();
     {
         let mut blocks_and_biomes_buf = Vec::new();
         let block_sections = chunk
@@ -101,92 +177,56 @@ pub fn write_chunk_data_with_anti_xray(
         let min_y = chunk.section.min_y;
         let base_x = chunk.x * 16;
         let base_z = chunk.z * 16;
+        let block_at = |x: i32, y, z: i32| {
+            let lx = x - base_x;
+            let lz = z - base_z;
+            if (0..16).contains(&lx) && (0..16).contains(&lz) {
+                section_block_at(&block_sections, min_y, lx as usize, y, lz as usize)
+            } else {
+                borders.as_ref()?.get(lx, y, lz)
+            }
+        };
 
         for (sec_idx, (block_palette, biome_palette)) in
             block_sections.iter().zip(biome_sections.iter()).enumerate()
         {
-            let non_empty_block_count = block_palette.non_air_block_count() as i16;
-            blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
-            if version >= &JavaMinecraftVersion::V_26_1 {
-                // New in 26.1, fluid count
-                let liquid_count = block_palette.liquid_block_count() as i16;
-                blocks_and_biomes_buf.write_i16_be(liquid_count)?;
-            }
-
             let section_y = min_y + (sec_idx as i32) * 16;
-            let mut block_network = block_palette.convert_network();
-
+            let mut obfuscated = None;
             if let Some(cfg) = anti_xray_cfg
-                && cfg.enabled
                 && section_y + 15 >= cfg.min_y
                 && section_y <= cfg.max_y
-                && non_empty_block_count > 0
+                && block_palette.contains_matching(|state| {
+                    cfg.can_obfuscate(Block::from_state_id(state).id, section_y.max(cfg.min_y))
+                })
             {
-                let needs_pass = if cfg.engine_mode >= 2 {
-                    true
-                } else {
-                    match &block_network.palette {
-                        NetworkPalette::Indirect(entries) => entries.iter().any(|&raw| {
-                            cfg.is_hidden(
-                                Block::from_state_id(vultrite_data::BlockStateId::new_or_air(
-                                    raw as u16,
-                                ))
-                                .id,
-                            )
-                        }),
-                        NetworkPalette::Single(raw) => cfg.is_hidden(
-                            Block::from_state_id(vultrite_data::BlockStateId::new_or_air(
-                                *raw as u16,
-                            ))
-                            .id,
-                        ),
-                        NetworkPalette::Direct => true,
-                    }
-                };
-
-                if needs_pass {
-                    let mut obf = block_palette.clone();
-                    let mut changed = false;
-                    for ly in 1..15usize {
-                        let wy = section_y + ly as i32;
-                        if wy < cfg.min_y {
-                            continue;
-                        }
-                        if wy > cfg.max_y {
-                            break;
-                        }
-                        for lz in 1..15usize {
-                            for lx in 1..15usize {
-                                let cur_id = Block::from_state_id(block_palette.get(lx, ly, lz)).id;
-                                if cfg.engine_mode < 2 && !cfg.is_hidden(cur_id) {
-                                    continue;
-                                }
-                                let neighbors = [
-                                    Block::from_state_id(block_palette.get(lx + 1, ly, lz)).id,
-                                    Block::from_state_id(block_palette.get(lx - 1, ly, lz)).id,
-                                    Block::from_state_id(block_palette.get(lx, ly + 1, lz)).id,
-                                    Block::from_state_id(block_palette.get(lx, ly - 1, lz)).id,
-                                    Block::from_state_id(block_palette.get(lx, ly, lz + 1)).id,
-                                    Block::from_state_id(block_palette.get(lx, ly, lz - 1)).id,
-                                ];
-                                if let Some(replacement) = cfg.obfuscate_block(
-                                    cur_id,
-                                    wy,
-                                    base_x + lx as i32,
-                                    base_z + lz as i32,
-                                    neighbors,
-                                ) {
-                                    obf.set(lx, ly, lz, replacement);
-                                    changed = true;
+                for y in section_y.max(cfg.min_y)..=(section_y + 15).min(cfg.max_y) {
+                    let ly = (y - section_y) as usize;
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let state = block_palette.get(lx, ly, lz);
+                            let id = Block::from_state_id(state).id;
+                            let x = base_x + lx as i32;
+                            let z = base_z + lz as i32;
+                            if let Some(replacement) = cfg.obfuscate_block(id, x, y, z, &block_at)
+                                && replacement != state
+                            {
+                                obfuscated
+                                    .get_or_insert_with(|| block_palette.clone())
+                                    .set(lx, ly, lz, replacement);
+                                if cfg.is_hidden(id) {
+                                    concealed_block_entities.insert(BlockPos(Vector3::new(x, y, z)));
                                 }
                             }
                         }
                     }
-                    if changed {
-                        block_network = obf.convert_network();
-                    }
                 }
             }
+            let block_palette = obfuscated.as_ref().unwrap_or(block_palette);
+            blocks_and_biomes_buf.write_i16_be(block_palette.non_air_block_count() as i16)?;
+            if version >= &JavaMinecraftVersion::V_26_1 {
+                blocks_and_biomes_buf.write_i16_be(block_palette.liquid_block_count() as i16)?;
+            }
+            let block_network = block_palette.convert_network();
             blocks_and_biomes_buf.write_u8(block_network.bits_per_entry)?;
 
             match block_network.palette {
@@ -277,8 +317,11 @@ pub fn write_chunk_data_with_anti_xray(
         .pending_block_entities
         .lock()
         .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-    write.write_var_int(&VarInt(block_entities.len() as i32))?;
-    for (pos, nbt) in block_entities.iter() {
+    let visible_block_entities = block_entities
+        .iter()
+        .filter(|(pos, _)| !concealed_block_entities.contains(*pos));
+    write.write_var_int(&VarInt(visible_block_entities.clone().count() as i32))?;
+    for (pos, nbt) in visible_block_entities {
         let local_xz = ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
 
         write.write_u8(local_xz as u8)?;

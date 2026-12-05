@@ -6,7 +6,8 @@ use std::num::NonZero;
 use std::sync::{Arc, Weak};
 use tracing::warn;
 
-use crate::net::java::chunk_data::CChunkData;
+use crate::net::java::anti_xray::CompiledAntiXray;
+use crate::net::java::chunk_data::{CChunkData, v1_18::write_chunk_data_with_anti_xray};
 use vultrite_data::packet::CURRENT_MC_VERSION;
 use vultrite_protocol::codec::var_int::VarInt;
 use vultrite_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUnloadChunk};
@@ -518,6 +519,8 @@ impl ChunkSender {
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        anti_xray: &CompiledAntiXray,
+        level: Option<&Level>,
     ) -> Vec<EncodedChunk> {
         batch
             .chunks
@@ -538,9 +541,14 @@ impl ChunkSender {
                 {
                     return None;
                 }
-                if CChunkData(chunk)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
+                if write_chunk_data_with_anti_xray(
+                    chunk,
+                    &mut chunk_buf,
+                    &CURRENT_MC_VERSION,
+                    Some(anti_xray),
+                    level,
+                )
+                .is_err()
                 {
                     return None;
                 }
@@ -701,6 +709,50 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::java::anti_xray::ADJACENT_OFFSETS;
+    use vultrite_config::AntiXrayConfig;
+    use vultrite_data::Block;
+
+    #[test]
+    fn anti_xray_shared_java_batch_conceals_ore_without_changing_the_chunk() {
+        let position = Vector2::new(0, 0);
+        let chunk = ChunkData::empty_sync(position.x, position.y);
+        let stone = Block::STONE.default_state.id;
+        let ore = Block::DIAMOND_ORE.default_state.id;
+        for (dx, dy, dz) in ADJACENT_OFFSETS {
+            chunk.section.set_block_absolute_y(
+                (8 + dx) as usize,
+                dy,
+                (8 + dz) as usize,
+                stone,
+            );
+        }
+        chunk.section.set_block_absolute_y(8, 0, 8, ore);
+        let batch = PreparedBatch {
+            chunks: vec![PreparedChunk {
+                position,
+                chunk: chunk.clone(),
+            }],
+            epoch_snapshot: 0,
+            target_version: CURRENT_MC_VERSION,
+        };
+        let cfg = CompiledAntiXray::from_config(&AntiXrayConfig::default());
+        let encoded = ChunkSender::encode_batch_shared(&batch, &dashmap::DashMap::new(), &cfg, None);
+        let [encoded] = encoded.as_slice() else {
+            panic!("Expected one encoded Java chunk");
+        };
+        assert_eq!(chunk.section.get_block_absolute_y(8, 0, 8), Some(ore));
+
+        chunk.section.set_block_absolute_y(8, 0, 8, stone);
+        let mut expected = Vec::new();
+        expected
+            .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
+            .unwrap();
+        CChunkData(&chunk)
+            .write_packet_data(&mut expected, &CURRENT_MC_VERSION)
+            .unwrap();
+        assert_eq!(encoded.payload.as_ref(), expected.as_slice());
+    }
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {

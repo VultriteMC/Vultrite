@@ -11,6 +11,15 @@ use rustc_hash::FxHashSet;
 use vultrite_config::AntiXrayConfig;
 use vultrite_data::{Block, BlockId, BlockStateId};
 
+pub(crate) const ADJACENT_OFFSETS: [(i32, i32, i32); 6] = [
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+];
+
 /// Pre-resolved, zero-allocation-per-block Anti-Xray lookup table compiled once
 /// from [`AntiXrayConfig`] before encoding a batch of chunks.
 #[derive(Clone, Debug)]
@@ -64,42 +73,29 @@ impl CompiledAntiXray {
         self.hidden_ids.contains(&block_id)
     }
 
-    /// Returns `true` if `block_id` is an opaque solid block suitable for
-    /// concealing adjacent hidden blocks (never air, water, glass, leaves, etc.).
-    #[must_use]
-    pub fn is_concealing_solid(&self, block_id: BlockId) -> bool {
-        block_id == Block::STONE.id
-            || block_id == Block::DEEPSLATE.id
-            || block_id == Block::GRANITE.id
-            || block_id == Block::DIORITE.id
-            || block_id == Block::ANDESITE.id
-            || block_id == Block::TUFF.id
-            || block_id == Block::DIRT.id
-            || block_id == Block::GRAVEL.id
-            || block_id == Block::NETHERRACK.id
-            || block_id == Block::BASALT.id
-            || block_id == Block::BLACKSTONE.id
-            || block_id == Block::BEDROCK.id
-            || self.hidden_ids.contains(&block_id)
+    pub(crate) fn can_obfuscate(&self, block_id: BlockId, y: i32) -> bool {
+        self.enabled
+            && (self.min_y..=self.max_y).contains(&y)
+            && (self.is_hidden(block_id)
+                || (self.engine_mode >= 2
+                    && (block_id == Block::STONE.id || block_id == Block::DEEPSLATE.id)))
     }
 
-    /// Computes the obfuscated block state ID for a single block at `(x, y, z)`
-    /// given its 6 direct neighbor block IDs `[+x, -x, +y, -y, +z, -z]`.
+    /// Computes the state sent to Java clients. Unknown neighbors are treated as exposed.
     #[must_use]
     pub fn obfuscate_block(
         &self,
         block_id: BlockId,
-        y: i32,
         x: i32,
+        y: i32,
         z: i32,
-        neighbors: [BlockId; 6],
+        block_at: impl Fn(i32, i32, i32) -> Option<BlockStateId>,
     ) -> Option<BlockStateId> {
-        if !self.enabled || y < self.min_y || y > self.max_y {
-            return None;
-        }
-
-        // Only obfuscate blocks completely enclosed by 6 solid concealing blocks.
-        if !neighbors.into_iter().all(|n| self.is_concealing_solid(n)) {
+        if !self.can_obfuscate(block_id, y)
+            || !ADJACENT_OFFSETS.into_iter().all(|(dx, dy, dz)| {
+                block_at(x + dx, y + dy, z + dz).is_some_and(|id| id.to_state().is_solid_render())
+            })
+        {
             return None;
         }
 
@@ -118,19 +114,11 @@ impl CompiledAntiXray {
         }
 
         // Engine Mode 2: deterministically inject configured fake ores into hidden stone/deepslate.
-        if self.engine_mode >= 2
-            && (block_id == Block::STONE.id || block_id == Block::DEEPSLATE.id)
-        {
-            let hash = (x.wrapping_mul(73_856_093)
-                ^ y.wrapping_mul(19_349_663)
-                ^ z.wrapping_mul(83_492_791)) as u32;
-            if hash.is_multiple_of(5) {
-                let idx = (hash as usize / 5) % self.replacement_states.len();
-                return Some(self.replacement_states[idx]);
-            }
-        }
-
-        None
+        let hash = (x.wrapping_mul(73_856_093)
+            ^ y.wrapping_mul(19_349_663)
+            ^ z.wrapping_mul(83_492_791)) as u32;
+        hash.is_multiple_of(5)
+            .then(|| self.replacement_states[(hash as usize / 5) % self.replacement_states.len()])
     }
 }
 
@@ -142,20 +130,19 @@ mod tests {
     fn mode_1_hides_enclosed_diamond_ore_but_keeps_exposed_ore() {
         let cfg = AntiXrayConfig::default();
         let compiled = CompiledAntiXray::from_config(&cfg);
-        let solid = [Block::DEEPSLATE.id; 6];
-        let hidden = compiled.obfuscate_block(Block::DEEPSLATE_DIAMOND_ORE.id, -32, 10, 20, solid);
+        let solid = |_, _, _| Some(Block::DEEPSLATE.default_state.id);
+        let hidden = compiled.obfuscate_block(Block::DEEPSLATE_DIAMOND_ORE.id, 10, -32, 20, solid);
         assert_eq!(hidden, Some(Block::DEEPSLATE.default_state.id));
 
-        let exposed = [
-            Block::AIR.id,
-            Block::DEEPSLATE.id,
-            Block::DEEPSLATE.id,
-            Block::DEEPSLATE.id,
-            Block::DEEPSLATE.id,
-            Block::DEEPSLATE.id,
-        ];
+        let exposed = |x, _, _| {
+            Some(if x == 11 {
+                Block::AIR.default_state.id
+            } else {
+                Block::DEEPSLATE.default_state.id
+            })
+        };
         assert_eq!(
-            compiled.obfuscate_block(Block::DEEPSLATE_DIAMOND_ORE.id, -32, 10, 20, exposed),
+            compiled.obfuscate_block(Block::DEEPSLATE_DIAMOND_ORE.id, 10, -32, 20, exposed),
             None
         );
     }
@@ -171,17 +158,17 @@ mod tests {
             replacement_blocks: vec!["minecraft:emerald_ore".to_string()],
         };
         let compiled = CompiledAntiXray::from_config(&cfg);
-        let solid = [Block::STONE.id; 6];
+        let solid = |_, _, _| Some(Block::STONE.default_state.id);
 
         // Custom hidden block is concealed
         assert_eq!(
-            compiled.obfuscate_block(Block::OBSIDIAN.id, 10, 1, 1, solid),
+            compiled.obfuscate_block(Block::OBSIDIAN.id, 1, 10, 1, solid),
             Some(Block::STONE.default_state.id)
         );
         // Mode 2 injects configured replacement_blocks
         let mut fake_emeralds = 0;
         for x in 0..25 {
-            if compiled.obfuscate_block(Block::STONE.id, 20, x, 5, solid)
+            if compiled.obfuscate_block(Block::STONE.id, x, 20, 5, solid)
                 == Some(Block::EMERALD_ORE.default_state.id)
             {
                 fake_emeralds += 1;

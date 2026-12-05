@@ -2291,6 +2291,87 @@ impl World {
         }
     }
 
+    fn broadcast_java_block_entity_update(&self, position: BlockPos) {
+        if let Some(block_entity) = self.get_block_entity(&position)
+            && let Some(nbt) = block_entity.chunk_data_nbt()
+        {
+            let bytes = vultrite_nbt::Nbt::from(nbt).write_unnamed();
+            self.broadcast_to_chunk(
+                position.chunk_position(),
+                &CBlockEntityData::new(
+                    position,
+                    VarInt(block_entity.get_id() as i32),
+                    bytes.as_ref().into(),
+                ),
+            );
+        }
+    }
+
+    fn flush_anti_xray_updates(
+        &self,
+        changes: &HashMap<BlockPos, BlockStateId>,
+        cfg: &crate::net::java::anti_xray::CompiledAntiXray,
+    ) {
+        use crate::net::java::anti_xray::ADJACENT_OFFSETS;
+
+        let block_at = |x, y, z| {
+            let pos = BlockPos(Vector3::new(x, y, z));
+            changes
+                .get(&pos)
+                .copied()
+                .or_else(|| self.get_block_state_id_if_loaded(&pos))
+        };
+        let mut affected = changes.clone();
+        for pos in changes.keys() {
+            for (dx, dy, dz) in ADJACENT_OFFSETS {
+                let x = pos.0.x + dx;
+                let y = pos.0.y + dy;
+                let z = pos.0.z + dz;
+                if (cfg.min_y..=cfg.max_y).contains(&y)
+                    && let Some(state) = block_at(x, y, z)
+                    && cfg.can_obfuscate(Block::from_state_id(state).id, y)
+                {
+                    affected
+                        .entry(BlockPos(Vector3::new(x, y, z)))
+                        .or_insert(state);
+                }
+            }
+        }
+
+        let mut by_section = HashMap::<Vector3<i32>, Vec<(BlockPos, BlockStateId)>>::new();
+        let mut visible_block_entities = Vec::new();
+        for (pos, state) in affected {
+            let replacement = cfg.obfuscate_block(
+                Block::from_state_id(state).id,
+                pos.0.x,
+                pos.0.y,
+                pos.0.z,
+                &block_at,
+            );
+            if replacement.is_none_or(|replacement| replacement == state) {
+                visible_block_entities.push(pos);
+            }
+            by_section
+                .entry(chunk_section_from_pos(&pos))
+                .or_default()
+                .push((pos, replacement.unwrap_or(state)));
+        }
+        for (section, updates) in by_section {
+            let chunk_pos = Vector2::new(section.x, section.z);
+            if let [(pos, state)] = updates.as_slice() {
+                self.broadcast_to_chunk(
+                    chunk_pos,
+                    &CBlockUpdate::new(*pos, i32::from(state.as_u16()).into()),
+                );
+            } else {
+                self.broadcast_to_chunk(chunk_pos, &CMultiBlockUpdate::new(&updates));
+            }
+        }
+        for pos in visible_block_entities {
+            self.broadcast_java_block_entity_update(pos);
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn flush_block_updates(&self) {
         let mut block_state_updates_by_chunk_section: HashMap<
@@ -2304,6 +2385,18 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
+        if changes.is_empty() {
+            return;
+        }
+        let server = self.server.upgrade();
+        let anti_xray = server
+            .as_ref()
+            .map(|server| &server.advanced_config.world_optimization.anti_xray)
+            .filter(|cfg| cfg.enabled);
+        if let Some(cfg) = anti_xray {
+            let compiled = crate::net::java::anti_xray::CompiledAntiXray::from_config(cfg);
+            self.flush_anti_xray_updates(&changes, &compiled);
+        }
         for (position, block_state_id) in changes {
             let chunk_section = chunk_section_from_pos(&position);
             block_state_updates_by_chunk_section
@@ -2322,23 +2415,17 @@ impl World {
             if updates.len() == 1 {
                 let (block_pos, block_state_id) = updates[0];
                 let be_block_id = BlockState::to_be_network_id(block_state_id);
-                self.broadcast_to_chunk_editioned(
-                    chunk_pos,
-                    &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
-                    &vultrite_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
-                );
-                if let Some(block_entity) = self.get_block_entity(&block_pos)
-                    && let Some(nbt) = block_entity.chunk_data_nbt()
-                {
-                    let bytes = vultrite_nbt::Nbt::from(nbt).write_unnamed();
-                    self.broadcast_to_chunk(
+                let bedrock_update =
+                    vultrite_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id);
+                if anti_xray.is_some() {
+                    self.broadcast_to_chunk_bedrock(chunk_pos, &bedrock_update);
+                } else {
+                    self.broadcast_to_chunk_editioned(
                         chunk_pos,
-                        &CBlockEntityData::new(
-                            block_pos,
-                            VarInt(block_entity.get_id() as i32),
-                            bytes.as_ref().into(),
-                        ),
+                        &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
+                        &bedrock_update,
                     );
+                    self.broadcast_java_block_entity_update(block_pos);
                 }
                 if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
                     self.broadcast_to_chunk_bedrock(
@@ -2393,24 +2480,13 @@ impl World {
                     }
                 }
 
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
-                );
-
-                for (block_pos, _) in &updates {
-                    if let Some(block_entity) = self.get_block_entity(block_pos)
-                        && let Some(nbt) = block_entity.chunk_data_nbt()
-                    {
-                        let bytes = vultrite_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
-                            chunk_pos,
-                            &CBlockEntityData::new(
-                                *block_pos,
-                                VarInt(block_entity.get_id() as i32),
-                                bytes.as_ref().into(),
-                            ),
-                        );
+                if anti_xray.is_none() {
+                    Self::broadcast_java_clients(
+                        &CMultiBlockUpdate::new(&updates),
+                        java_recipients.into_iter(),
+                    );
+                    for (block_pos, _) in &updates {
+                        self.broadcast_java_block_entity_update(*block_pos);
                     }
                 }
             }

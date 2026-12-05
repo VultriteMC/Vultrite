@@ -376,8 +376,10 @@ impl JavaClient {
             .collect();
 
         let client_version = self.version.load();
-        let compiled_anti_xray =
-            anti_xray::CompiledAntiXray::from_config(&server.advanced_config.world_optimization.anti_xray);
+        let compiled_anti_xray = anti_xray::CompiledAntiXray::from_config(
+            &server.advanced_config.world_optimization.anti_xray,
+        );
+        let level = player.world().level.clone();
         let (tx, rx) = oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
@@ -400,6 +402,7 @@ impl JavaClient {
                     &mut buf,
                     &wire_version,
                     Some(&compiled_anti_xray),
+                    Some(&level),
                 ) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
