@@ -3651,6 +3651,63 @@ impl World {
             .unwrap_or(self.min_y)
     }
 
+    async fn find_grounded_world_spawn(&self, spawn: BlockPos, radius: i64) -> Option<BlockPos> {
+        use vultrite_data::tag::{Block as BlockTag, Taggable};
+
+        let min_y = self.dimension.min_y;
+        let max_feet_y = min_y + self.dimension.height - 2;
+        // Bound the amount of terrain loaded by a single respawn.
+        let radius = radius.clamp(0, 16) as i32;
+        for ring in 0..=radius {
+            for dx in -ring..=ring {
+                for dz in -ring..=ring {
+                    if dx.abs().max(dz.abs()) != ring {
+                        continue;
+                    }
+
+                    let column = spawn.add(dx, 0, dz);
+                    let (chunk_pos, local) = column.chunk_and_chunk_relative_position();
+                    let feet_y = self
+                        .level
+                        .get_or_fetch_chunk(chunk_pos, |chunk| {
+                            let state_at = |y| {
+                                chunk
+                                    .section
+                                    .get_block_absolute_y(local.x as usize, y, local.z as usize)
+                                    .map_or(Block::AIR.default_state, BlockState::from_id)
+                            };
+                            let can_occupy = |state: &BlockState| {
+                                !state.is_liquid()
+                                    && !state.is_waterlogged()
+                                    && state.get_block_collision_shapes().next().is_none()
+                                    && !Block::from_state_id(state.id)
+                                        .has_tag(&BlockTag::MINECRAFT_INVALID_SPAWN_INSIDE)
+                            };
+                            let safe = |y| {
+                                let floor = state_at(y - 1);
+                                crate::entity::spawn_util::is_face_full_up(floor)
+                                    && !Block::from_state_id(floor.id)
+                                        .has_tag(&BlockTag::MINECRAFT_INVALID_SPAWN_INSIDE)
+                                    && can_occupy(state_at(y))
+                                    && can_occupy(state_at(y + 1))
+                            };
+
+                            let heights = min_y + 1..=max_feet_y;
+                            if heights.contains(&spawn.0.y) && safe(spawn.0.y) {
+                                return Some(spawn.0.y);
+                            }
+                            heights.rev().find(|&y| safe(y))
+                        })
+                        .await;
+                    if let Some(y) = feet_y {
+                        return Some(BlockPos::new(column.0.x, y, column.0.z));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     #[allow(clippy::too_many_lines)]
     pub async fn spawn_bedrock_player(
         &self,
@@ -4889,14 +4946,13 @@ impl World {
         );
 
         // Copy spawn info from default world level_info to avoid holding lock across await
-        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
+        let (world_spawn, spawn_yaw, spawn_pitch, respawn_radius, keep_inventory) = {
             let info = default_world.level_info.load();
             (
-                info.spawn_x,
-                info.spawn_y,
-                info.spawn_z,
+                BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z),
                 info.spawn_yaw,
                 info.spawn_pitch,
+                info.game_rules.respawn_radius,
                 info.game_rules.keep_inventory,
             )
         };
@@ -4933,27 +4989,13 @@ impl World {
                 }
             }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let top = default_world.get_top_block(Vector2::new(spawn_x, spawn_z));
-            let pos_y = if top > default_world.dimension.min_y {
-                top + 1
-            } else {
-                spawn_y
-            };
+            let spawn = default_world
+                .find_grounded_world_spawn(world_spawn, respawn_radius)
+                .await
+                .unwrap_or(world_spawn);
 
             (
-                Vector3::new(
-                    f64::from(spawn_x) + 0.5,
-                    f64::from(pos_y),
-                    f64::from(spawn_z) + 0.5,
-                ),
+                spawn.to_f64(),
                 spawn_yaw,
                 spawn_pitch,
                 default_world.dimension.clone(),
@@ -5094,16 +5136,27 @@ impl World {
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
         // This must be sent after the CRespawn packet for proper client positioning.
-        let spawn_block_pos = BlockPos(Vector3::new(
-            position.x.round() as i32,
-            position.y.round() as i32,
-            position.z.round() as i32,
-        ));
-        let bedrock_dimension = match target_world.dimension.minecraft_name {
+        let spawn_block_pos = BlockPos::floored_v(position);
+        let bedrock_dimension_id = |dimension: &Dimension| match dimension.minecraft_name {
             "minecraft:the_nether" => 1,
             "minecraft:the_end" => 2,
             _ => 0,
         };
+        let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
+        if let ClientPlatform::Bedrock(client) = player.client.as_ref()
+            && bedrock_dimension != bedrock_dimension_id(&self.dimension)
+        {
+            player.bedrock_spawned.store(false, Ordering::Relaxed);
+            let packet = vultrite_protocol::bedrock::client::CChangeDimension {
+                dimension_id: bedrock_dimension.into(),
+                position: position.to_f32_lossy(),
+                respawn: !alive,
+                loading_screen_id: None,
+            };
+            if let Ok(data) = client.serialize_packet(&packet) {
+                client.enqueue_packet(data).await;
+            }
+        }
         player
             .send_packet_now_editioned(
                 &CPlayerSpawnPosition::new(

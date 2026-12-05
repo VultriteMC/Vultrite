@@ -8,14 +8,11 @@ impl super::Phase for LandingPhase {
         EnderDragonPhase::Landing
     }
 
-    fn begin(&self, dragon: &EnderDragonEntity) {
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
     fn tick(&self, dragon: &EnderDragonEntity) {
+        if !dragon.move_to_perch(dragon.perch_position(), 0.3) {
+            return;
+        }
+
         dragon.set_phase(EnderDragonPhase::SitAttacking);
         *dragon
             .ticks_sitting

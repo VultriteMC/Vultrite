@@ -1,6 +1,7 @@
 use vultrite_data::damage::DamageType;
 use vultrite_data::entity::EntityType;
 use vultrite_data::{Block, BlockStateId};
+use vultrite_protocol::codec::var_int::VarInt;
 use vultrite_util::math::position::BlockPos;
 use vultrite_util::math::vector3::Vector3;
 use vultrite_world::{chunk::ChunkHeightmapType, world::BlockFlags};
@@ -239,6 +240,10 @@ pub struct EnderDragonEntity {
 
 impl EnderDragonEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
+        entity.set_synced_data(
+            vultrite_data::tracked_data::ender_dragon::DATA_PHASE,
+            VarInt(EnderDragonPhase::Circling.client_id()),
+        );
         entity.no_physics.store(true, Ordering::Relaxed);
         let base_id = entity.entity_id;
         let dragon_uuid = entity.entity_uuid;
@@ -300,6 +305,34 @@ impl EnderDragonEntity {
         }
     }
 
+    fn perch_position(&self) -> Vector3<f64> {
+        self.fight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_f64()
+            .add_raw(0.0, f64::from(crate::world::end_podium::PODIUM_PILLAR_HEIGHT), 0.0)
+    }
+
+    fn landing_approach_position(&self) -> Vector3<f64> {
+        self.perch_position().add_raw(0.0, 6.0, 0.0)
+    }
+
+    // Use controlled movement close to the podium, where forward thrust can
+    // make the dragon circle the target instead of lining up for descent.
+    fn move_to_perch(&self, target: Vector3<f64>, max_speed: f64) -> bool {
+        let entity = &self.mob_entity.living_entity.entity;
+        let offset = target - entity.pos.load();
+        let distance_squared = offset.length_squared();
+        if distance_squared <= 0.01 {
+            entity.set_pos(target);
+            entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
+            return true;
+        }
+        let speed = (distance_squared.sqrt() * 0.25).min(max_speed);
+        entity.velocity.store(offset.normalize() * speed);
+        false
+    }
+
     pub fn set_phase(&self, phase_type: EnderDragonPhase) {
         let mut phase_lock = self
             .phase
@@ -316,6 +349,10 @@ impl EnderDragonEntity {
 
         let new_phase = self.phase_manager.get_phase(phase_type);
         new_phase.begin(self);
+        self.mob_entity.living_entity.entity.set_synced_data(
+            vultrite_data::tracked_data::ender_dragon::DATA_PHASE,
+            VarInt(phase_type.client_id()),
+        );
     }
 
     fn ensure_nodes_initialized(&self) {
@@ -836,7 +873,10 @@ impl EnderDragonEntity {
             return;
         }
 
-        if phase_type != EnderDragonPhase::Dying {
+        if !matches!(
+            phase_type,
+            EnderDragonPhase::LandingApproach | EnderDragonPhase::Landing | EnderDragonPhase::Dying
+        ) {
             let target_location = *self
                 .target_location
                 .lock()

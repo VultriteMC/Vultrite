@@ -1,6 +1,5 @@
 use super::EnderDragonPhase;
-use crate::entity::boss::ender_dragon::{EnderDragonEntity, Vector3Ext};
-use vultrite_util::math::vector3::Vector3;
+use crate::entity::boss::ender_dragon::EnderDragonEntity;
 
 pub struct FlyToPortalPhase;
 
@@ -10,17 +9,10 @@ impl super::Phase for FlyToPortalPhase {
     }
 
     fn tick(&self, dragon: &EnderDragonEntity) {
-        let origin = {
-            let guard = dragon
-                .fight_origin
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.0
-        };
-        let target = Vector3::new(origin.x as f64, origin.y as f64 + 10.0, origin.z as f64);
-        let pos = dragon.mob_entity.living_entity.entity.pos.load();
+        let target = dragon.landing_approach_position();
+        let offset = target - dragon.mob_entity.living_entity.entity.pos.load();
 
-        if pos.distance_squared(target) < 4.0 {
+        if offset.x.hypot(offset.z) <= 16.0 {
             dragon.set_phase(EnderDragonPhase::LandingApproach);
             return;
         }

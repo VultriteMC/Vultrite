@@ -84,7 +84,7 @@ pub fn place(world: &Arc<World>, origin: BlockPos, active: bool) {
         }
     }
 
-    for y in 0..4 {
+    for y in 0..PODIUM_PILLAR_HEIGHT {
         set_block(world, &BlockPos::new(ox, oy + y, oz), &Block::BEDROCK);
     }
 

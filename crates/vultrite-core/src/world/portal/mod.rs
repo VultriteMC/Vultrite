@@ -158,14 +158,21 @@ impl PortalType {
                             }
                         }
 
-                        let info = dest_world.level_info.load();
+                        let (spawn, radius) = {
+                            let info = dest_world.level_info.load();
+                            (
+                                BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z),
+                                info.game_rules.respawn_radius,
+                            )
+                        };
+                        let position = dest_world
+                            .find_grounded_world_spawn(spawn, radius)
+                            .await
+                            .unwrap_or(spawn)
+                            .to_f64();
                         Some(TeleportTransition {
                             new_world: dest_world,
-                            position: Vector3::new(
-                                f64::from(info.spawn_x) + 0.5,
-                                f64::from(info.spawn_y),
-                                f64::from(info.spawn_z) + 0.5,
-                            ),
+                            position,
                             yaw: None,
                             pitch: None,
                         })

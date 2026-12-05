@@ -62,6 +62,21 @@ pub enum EnderDragonPhase {
 }
 
 impl EnderDragonPhase {
+    pub(super) const fn client_id(self) -> i32 {
+        match self {
+            Self::Circling => 0,
+            Self::Strafing => 1,
+            Self::FlyToPortal | Self::LandingApproach => 2,
+            Self::Landing => 3,
+            Self::TakingOff => 4,
+            Self::SitBreathing => 5,
+            Self::SitAttacking => 7,
+            Self::Charging => 8,
+            Self::Dying => 9,
+            Self::Hovering => 10,
+        }
+    }
+
     #[must_use]
     pub const fn is_sitting(self) -> bool {
         matches!(
