@@ -7840,9 +7840,16 @@ impl Player {
         node: &str,
         level: PermissionLvl,
     ) -> bool {
-        let result = server
-            .permission_manager
-            .has_permission(&self.gameprofile.id, node, level);
+        let configured_default = server
+            .advanced_config
+            .commands
+            .default_permission(node);
+        let result = server.permission_manager.has_permission_with_default(
+            &self.gameprofile.id,
+            node,
+            level,
+            configured_default,
+        );
 
         let mut event = PlayerPermissionCheckEvent::new(self.clone(), node.to_string(), result);
         let server_arc = self.world().server.upgrade();

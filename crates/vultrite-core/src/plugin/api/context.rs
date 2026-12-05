@@ -385,6 +385,24 @@ impl Context {
         }
     }
 
+    /// Schedule a command list refresh without waiting for permission callbacks.
+    /// `None` refreshes all online players, otherwise only the specified player.
+    pub fn schedule_command_refresh(self: &Arc<Self>, player_uuid: Option<uuid::Uuid>) {
+        if self.is_closed() {
+            return;
+        }
+        let context = self.clone();
+        self.server.spawn_task(async move {
+            if let Some(uuid) = player_uuid {
+                if let Some(player) = context.server.get_player_by_uuid(uuid) {
+                    context.reload_commands_for(&player);
+                }
+            } else {
+                context.reload_commands_for_everyone();
+            }
+        });
+    }
+
     /// Register a permission for this plugin
     pub fn register_permission(&self, permission: Permission) -> Result<(), String> {
         // Ensure the permission has the correct namespace
@@ -409,14 +427,20 @@ impl Context {
     /// Check if a player has a permission
     #[must_use]
     pub fn player_has_permission(&self, player_uuid: &uuid::Uuid, permission: &str) -> bool {
-        // If the player isn't online, we need to find their op level
-        let player_op_level = self
+        if let Some(player) = self.server.get_player_by_uuid(*player_uuid) {
+            return player.has_permission(&self.server, permission);
+        }
+        let configured_default = self
             .server
-            .get_player_by_uuid(*player_uuid)
-            .map_or(PermissionLvl::Zero, |player| player.permission_lvl.load());
-
-        self.permission_manager
-            .has_permission(player_uuid, permission, player_op_level)
+            .advanced_config
+            .commands
+            .default_permission(permission);
+        self.permission_manager.has_permission_with_default(
+            player_uuid,
+            permission,
+            PermissionLvl::Zero,
+            configured_default,
+        )
     }
 
     /// Registers an event handler for a specific event type.

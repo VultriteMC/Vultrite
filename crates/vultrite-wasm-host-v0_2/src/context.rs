@@ -737,6 +737,16 @@ impl vultrite::plugin::context::HostContext for PluginHostState {
         self.add(self.get(&context)?.server.clone())
     }
 
+    fn refresh_commands(
+        &mut self,
+        context: Resource<WitContext>,
+        player: Option<vultrite::plugin::uuid::Uuid>,
+    ) -> wasmtime::Result<()> {
+        self.get(&context)?
+            .schedule_command_refresh(player.map(|id| uuid::Uuid::from_u64_pair(id.high, id.low)));
+        Ok(())
+    }
+
     fn get_marketplace_metadata(
         &mut self,
         _context: Resource<WitContext>,

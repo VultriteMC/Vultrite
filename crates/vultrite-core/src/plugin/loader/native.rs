@@ -26,6 +26,7 @@ use crate::{
             player_join::PlayerJoinEvent,
             player_leave::PlayerLeaveEvent,
             player_move::PlayerMoveEvent,
+            player_permission_check::PlayerPermissionCheckEvent,
         },
         loader::{PluginLoadFuture, PluginUnloadFuture},
     },
@@ -478,16 +479,37 @@ struct CAbiCommandHandler(
         *const u8,
         usize,
     ) -> u8,
+    String,
 );
 impl EventRwHandler<PlayerCommandPreprocessEvent> for CAbiCommandHandler {
     fn handle<'a>(
         &'a self,
-        _server: &'a Arc<Server>,
+        server: &'a Arc<Server>,
         event: &'a mut PlayerCommandPreprocessEvent,
     ) -> BoxFuture<'a, ()> {
         let cb = self.0;
         Box::pin(async move {
             let p = &event.player;
+            let command = event.command.split_whitespace().next().unwrap_or("");
+            let dispatcher = server.command_dispatcher.load_full();
+            let command = if dispatcher.has_command(command) {
+                command
+            } else {
+                command.strip_prefix('/').unwrap_or(command)
+            };
+            let primary = dispatcher.primary_command_name(command);
+            if let Some(id) = dispatcher.tree.get(&primary)
+                && dispatcher.tree[id].meta.source.as_deref() == Some(self.1.as_str())
+                && (dispatcher.is_disabled(command)
+                    || dispatcher.is_disabled(&primary)
+                    || !dispatcher.tree[id]
+                        .owned
+                        .requirements
+                        .evaluate(&p.get_command_source(server)))
+            {
+                return;
+            }
+
             let name = &p.gameprofile.name;
             let uuid = p.gameprofile.id.to_string();
             let ip = p.client.address().ip().to_string();
@@ -530,8 +552,115 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
         ctx.register_event_blocking(Arc::new(CAbiChatHandler(cb)), EventPriority::Highest);
     }
     if let Some(cb) = callbacks.on_player_command {
-        ctx.register_event_blocking(Arc::new(CAbiCommandHandler(cb)), EventPriority::Highest);
+        ctx.register_event_blocking(
+            Arc::new(CAbiCommandHandler(cb, ctx.get_metadata().name.clone())),
+            EventPriority::Highest,
+        );
     }
+}
+
+// Optional, versioned exports preserve the layout of the existing ABI v10 host table.
+type NativePermissionCheckFn = extern "C" fn(*const u8, usize, *const u8, usize, u8) -> u8;
+type RefreshCommandsFn = extern "C" fn(*const c_void, *const u8, usize);
+type NativePermissionInitFn = extern "C" fn(*const c_void, RefreshCommandsFn);
+
+struct CAbiPermissionHandler(NativePermissionCheckFn);
+
+impl EventRwHandler<PlayerPermissionCheckEvent> for CAbiPermissionHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerPermissionCheckEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let uuid = event.player.gameprofile.id.hyphenated();
+            let mut buffer = uuid::Uuid::encode_buffer();
+            let uuid = uuid.encode_lower(&mut buffer);
+            let permission = &event.permission;
+            match (self.0)(
+                uuid.as_ptr(),
+                uuid.len(),
+                permission.as_ptr(),
+                permission.len(),
+                u8::from(event.result),
+            ) {
+                1 => event.result = true,
+                2 => event.result = false,
+                _ => {}
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use vultrite_data::dimension::Dimension;
+
+    extern "C" fn check(
+        _uuid: *const u8,
+        _uuid_len: usize,
+        node: *const u8,
+        node_len: usize,
+        _current: u8,
+    ) -> u8 {
+        // The host passes a permission string valid for this callback.
+        match unsafe { slice::from_raw_parts(node, node_len) } {
+            b"minecraft:command.teleport" => 1,
+            b"vultrite:command.tps" => 2,
+            _ => 0,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn native_permission_provider_grants_alias_and_denies_operator_command()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let server = test_support::server(&dir).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "PermissionTest")?;
+        let dispatcher = server.command_dispatcher.load_full();
+        player.permission_lvl.store(PermissionLvl::Zero);
+        let source = player.get_command_source(&server);
+        let alias = dispatcher.tree.get("tp").ok_or("missing tp alias")?;
+        let teleport = dispatcher.tree.get("teleport").ok_or("missing teleport")?;
+        let tps = dispatcher.tree.get("tps").ok_or("missing tps")?;
+        assert!(!dispatcher.tree[alias].owned.requirements.evaluate(&source));
+        assert!(player.has_permission_at_level(&server, "vultrite:command.tps", PermissionLvl::Four));
+
+        server.plugin_manager.register_blocking(
+            Arc::new(CAbiPermissionHandler(check)), EventPriority::Highest, None,
+        );
+        assert!(dispatcher.tree[alias].owned.requirements.evaluate(&source));
+        assert!(dispatcher.tree[teleport].owned.requirements.evaluate(&source));
+        assert_eq!(player.permission_lvl.load(), PermissionLvl::Zero);
+
+        player.permission_lvl.store(PermissionLvl::Four);
+        assert!(!dispatcher.tree[tps].owned.requirements.evaluate(&source));
+        Ok(())
+    }
+}
+
+extern "C" fn host_refresh_commands(ctx: *const c_void, uuid: *const u8, uuid_len: usize) {
+    if ctx.is_null() {
+        return;
+    }
+    let player = if uuid.is_null() && uuid_len == 0 {
+        None
+    } else {
+        let uuid = unsafe { NativeServerPluginMetadata::str_from_raw(uuid, uuid_len) };
+        let Ok(uuid) = uuid::Uuid::parse_str(uuid) else {
+            return;
+        };
+        Some(uuid)
+    };
+    // The native host's existing, retained Arc owns this pointer.
+    let context = unsafe {
+        Arc::increment_strong_count(ctx.cast::<Context>());
+        Arc::from_raw(ctx.cast::<Context>())
+    };
+    context.schedule_command_refresh(player);
 }
 
 type NativeServerInitFn = extern "C" fn(ServerPluginHostApi) -> i32;
@@ -540,6 +669,8 @@ type NativeServerUnloadFn = extern "C" fn();
 struct NativeCAbiPlugin {
     init_fn: NativeServerInitFn,
     unload_fn: Option<NativeServerUnloadFn>,
+    permission_check: Option<NativePermissionCheckFn>,
+    permission_init: Option<NativePermissionInitFn>,
 }
 
 // SAFETY: Function pointers exported by a loaded dynamic library are safe to store & invoke.
@@ -549,6 +680,8 @@ unsafe impl Sync for NativeCAbiPlugin {}
 impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
+        let permission_check = self.permission_check;
+        let permission_init = self.permission_init;
         Box::pin(async move {
             let plugin_name = server.get_metadata().name.clone();
             let plugin_version = server.get_metadata().version.clone();
@@ -556,7 +689,7 @@ impl Plugin for NativeCAbiPlugin {
             let started = std::time::Instant::now();
 
             // Keep Context alive for the duration of the server so opaque `ctx` pointer stays valid.
-            let ctx_ptr = Arc::into_raw(server).cast::<c_void>();
+            let ctx_ptr = Arc::into_raw(server.clone()).cast::<c_void>();
             let api = ServerPluginHostApi {
                 ctx: ctx_ptr,
                 get_data_folder: host_get_data_folder,
@@ -572,6 +705,16 @@ impl Plugin for NativeCAbiPlugin {
             let code = init_fn(api);
             let elapsed_ms = started.elapsed().as_millis();
             if code == 0 {
+                if let Some(init) = permission_init {
+                    init(ctx_ptr, host_refresh_commands);
+                }
+                if let Some(check) = permission_check {
+                    server.register_event_blocking(
+                        Arc::new(CAbiPermissionHandler(check)),
+                        EventPriority::Highest,
+                    );
+                    server.schedule_command_refresh(None);
+                }
                 tracing::info!(
                     "[{plugin_name}] Enabled {plugin_name} v{plugin_version} ({elapsed_ms}ms)"
                 );
@@ -643,7 +786,24 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|s| *s)
                 };
-                let plugin: Arc<dyn Plugin> = Arc::new(NativeCAbiPlugin { init_fn, unload_fn });
+                let permission_check = unsafe {
+                    library
+                        .get::<NativePermissionCheckFn>(b"server_plugin_permission_check_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
+                let permission_init = unsafe {
+                    library
+                        .get::<NativePermissionInitFn>(b"server_plugin_init_permission_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
+                let plugin: Arc<dyn Plugin> = Arc::new(NativeCAbiPlugin {
+                    init_fn,
+                    unload_fn,
+                    permission_check,
+                    permission_init,
+                });
                 return Ok((
                     plugin,
                     metadata,

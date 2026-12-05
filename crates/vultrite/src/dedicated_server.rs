@@ -7,10 +7,12 @@ use std::{
 use vultrite::DedicatedServerOptions;
 use vultrite_config::{LoadConfiguration, VultriteConfig};
 use vultrite_core::{
-    VultriteServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
+    VultriteServer, SERVER_EXIT_CODE, command::commands::default_dispatcher, data::VanillaData,
+    plugin::loader::PluginLoader,
 };
 use vultrite_data::packet::CURRENT_MC_VERSION;
 use vultrite_util::text::{TextComponent, color::NamedColor};
+use vultrite_util::permission::PermissionManager;
 use vultrite_wasm_host::WasmPluginLoader;
 use vultrite_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
@@ -18,14 +20,20 @@ use tracing::{debug, info, warn};
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[allow(clippy::too_many_lines)]
+#[expect(clippy::print_stderr, reason = "settings-only startup does not initialize the logger")]
 pub async fn run(options: DedicatedServerOptions) {
     let time = Instant::now();
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
     let config = VultriteConfig::load(&exec_dir);
-
     if options.init_settings {
+        let permissions = PermissionManager::new();
+        let _ = default_dispatcher(&permissions, &config.advanced.commands);
+        if let Err(error) = VultriteConfig::sync_permission_catalog(&exec_dir, &permissions.registry) {
+            eprintln!("Could not update the vultrite.toml permission catalog: {error}");
+            exit(1);
+        }
         exit(0);
     }
 
@@ -131,6 +139,12 @@ pub async fn run(options: DedicatedServerOptions) {
         exit(1);
     });
     let plugin_wait_time = vultrite_server.init_plugins().await;
+    if let Err(error) = VultriteConfig::sync_permission_catalog(
+        &exec_dir,
+        &vultrite_server.server.permission_manager.registry,
+    ) {
+        warn!("Could not update the vultrite.toml permission catalog: {error}");
+    }
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 

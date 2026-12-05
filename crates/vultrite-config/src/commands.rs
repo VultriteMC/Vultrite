@@ -41,6 +41,31 @@ pub struct CommandsConfig {
     /// enabled = false
     /// ```
     pub overrides: HashMap<String, CommandOverride>,
+    /// Permission nodes inherited by all players, before personal attachments
+    /// and plugin decisions. Missing nodes and `"inherit"` use registered defaults.
+    pub default_permissions: HashMap<String, DefaultPermission>,
+}
+
+/// A permission setting in `commands.default_permissions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultPermission {
+    /// Uses the permission's registered default, including its operator level.
+    Inherit,
+    /// Grants or denies the node for players at any operator level.
+    #[serde(untagged)]
+    Override(bool),
+}
+
+impl CommandsConfig {
+    /// Returns an explicit grant or denial for this node, if configured.
+    #[must_use]
+    pub fn default_permission(&self, node: &str) -> Option<bool> {
+        match self.default_permissions.get(node) {
+            Some(DefaultPermission::Override(value)) => Some(*value),
+            Some(DefaultPermission::Inherit) | None => None,
+        }
+    }
 }
 
 impl Default for CommandsConfig {
@@ -52,6 +77,7 @@ impl Default for CommandsConfig {
             broadcast_console_to_ops: true,
             default_op_level: PermissionLvl::Zero,
             overrides: HashMap::new(),
+            default_permissions: HashMap::new(),
         }
     }
 }

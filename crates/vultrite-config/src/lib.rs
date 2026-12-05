@@ -30,7 +30,7 @@ pub mod recipe;
 pub mod resource_pack;
 
 pub use chat::{AntiSpamConfig, ChatConfig};
-pub use commands::{CommandOverride, CommandsConfig};
+pub use commands::{CommandOverride, CommandsConfig, DefaultPermission};
 pub use networking::auth::AuthenticationConfig;
 pub use networking::bedrock::BedrockConfig;
 pub use networking::book_size::BookSizeConfig;
@@ -93,6 +93,54 @@ pub struct VultriteConfig {
     /// Anonymous telemetry configuration settings.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+}
+
+impl VultriteConfig {
+    /// Lists missing registered permission nodes in `vultrite.toml` as `"inherit"`.
+    /// Existing values and unrelated configuration keys are preserved.
+    pub fn sync_permission_catalog(
+        config_dir: &Path,
+        registry: &vultrite_util::permission::PermissionRegistry,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, Write};
+
+        let path = fs::canonicalize(config_dir.join(Self::get_path()))?;
+        let original = fs::read_to_string(&path)?;
+        let mut config: toml::Value = toml::from_str(&original).map_err(Error::other)?;
+        // The normal loader falls back to defaults for invalid on-disk settings.
+        // Do not rewrite a file that the server could not load successfully.
+        config.clone().try_into::<Self>().map_err(Error::other)?;
+
+        let invalid_table = || Error::new(ErrorKind::InvalidData, "expected a commands table");
+        let permissions = config
+            .as_table_mut()
+            .ok_or_else(invalid_table)?
+            .entry("commands")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(invalid_table)?
+            .entry("default_permissions")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(invalid_table)?;
+
+        let previous_count = permissions.len();
+        for permission in registry.get_permissions() {
+            permissions
+                .entry(permission.node)
+                .or_insert_with(|| toml::Value::String("inherit".to_owned()));
+        }
+        if permissions.len() == previous_count {
+            return Ok(());
+        }
+
+        let updated = toml::to_string_pretty(&config).map_err(Error::other)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(config_dir))?;
+        temporary.as_file().set_permissions(fs::metadata(&path)?.permissions())?;
+        temporary.write_all(updated.as_bytes())?;
+        temporary.persist(path)?;
+        Ok(())
+    }
 }
 
 impl LoadConfiguration for VultriteConfig {
@@ -492,6 +540,7 @@ pub trait LoadConfiguration {
 #[cfg(test)]
 mod tests {
     use toml::from_str;
+    use vultrite_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 
     use super::{BasicConfiguration, LoadConfiguration, VultriteConfig, fs};
 
@@ -507,6 +556,47 @@ tps = "sixty"
     const MISSING_VALUES: &str = r#"
 default_level_name = "my-precious-world"
 "#;
+
+    #[test]
+    fn permission_catalog_adds_missing_nodes_and_keeps_explicit_rules() {
+        let registry = PermissionRegistry::new();
+        for node in ["minecraft:command.teleport", "vultrite:command.tps", "example:use"] {
+            registry.register_permission_or_panic(Permission::new(node, "", PermissionDefault::Deny));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(VultriteConfig::get_path());
+        fs::write(&path, r#"
+unknown_setting = "preserve me"
+
+[commands.default_permissions]
+"minecraft:command.teleport" = true
+"vultrite:command.tps" = false
+"another-plugin:use" = "inherit"
+"#).unwrap();
+
+        VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        let config: VultriteConfig = from_str(&updated).unwrap();
+        let commands = &config.advanced.commands;
+        assert_eq!(commands.default_permission("minecraft:command.teleport"), Some(true));
+        assert_eq!(commands.default_permission("vultrite:command.tps"), Some(false));
+        assert_eq!(commands.default_permission("example:use"), None);
+        assert!(updated.contains("\"example:use\" = \"inherit\""));
+        assert!(updated.contains("\"another-plugin:use\" = \"inherit\""));
+        assert!(updated.contains("unknown_setting = \"preserve me\""));
+
+        VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), updated);
+    }
+
+    #[test]
+    fn permission_catalog_preserves_invalid_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(VultriteConfig::get_path());
+        fs::write(&path, BAD_FIELD_TYPE).unwrap();
+        assert!(VultriteConfig::sync_permission_catalog(dir.path(), &PermissionRegistry::new()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), BAD_FIELD_TYPE);
+    }
 
     #[test]
     fn accepts_transfers_defaults_to_true() {

@@ -357,6 +357,18 @@ impl PermissionManager {
         permission_node: &str,
         player_op_level: PermissionLvl,
     ) -> bool {
+        self.has_permission_with_default(player_id, permission_node, player_op_level, None)
+    }
+
+    /// Checks player attachments before a configured default and the registry fallback.
+    #[must_use]
+    pub fn has_permission_with_default(
+        &self,
+        player_id: &uuid::Uuid,
+        permission_node: &str,
+        player_op_level: PermissionLvl,
+        configured_default: Option<bool>,
+    ) -> bool {
         // Check explicitly set permissions
         if let Some(attachment) = self.attachments.get(player_id) {
             // Check for the exact permission match
@@ -406,13 +418,34 @@ impl PermissionManager {
         }
 
         // Fall back to the default permission value
-        self.registry
-            .get_permission(permission_node)
-            .is_some_and(|permission| match permission.default {
-                PermissionDefault::Allow => true,
-                PermissionDefault::Deny => false,
-                PermissionDefault::Op(required_level) => player_op_level >= required_level,
-            })
+        configured_default.unwrap_or_else(|| {
+            self.registry
+                .get_permission(permission_node)
+                .is_some_and(|permission| match permission.default {
+                    PermissionDefault::Allow => true,
+                    PermissionDefault::Deny => false,
+                    PermissionDefault::Op(required_level) => player_op_level >= required_level,
+                })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_default_is_between_registry_and_player_attachment() -> Result<(), String> {
+        let manager = PermissionManager::new();
+        let player = uuid::Uuid::nil();
+        let node = "minecraft:command.teleport";
+        manager.register_permission(Permission::new(node, "", PermissionDefault::Op(PermissionLvl::Two)))?;
+
+        assert!(manager.has_permission_with_default(&player, node, PermissionLvl::Zero, Some(true)));
+        assert!(!manager.has_permission_with_default(&player, node, PermissionLvl::Four, Some(false)));
+        manager.set_permission(player, node, false);
+        assert!(!manager.has_permission_with_default(&player, node, PermissionLvl::Four, Some(true)));
+        Ok(())
     }
 }
 

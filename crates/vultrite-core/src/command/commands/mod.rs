@@ -285,18 +285,18 @@ fn apply_command_overrides(
 ///
 /// Follows the `<namespace>:command.<name>` convention by probing the registry.
 fn resolve_permission_node(
-    _dispatcher: &CommandDispatcher,
+    dispatcher: &CommandDispatcher,
     registry: &PermissionRegistry,
     name: &str,
 ) -> Option<String> {
-    for namespace in ["minecraft", "vultrite"] {
-        let candidate = format!("{namespace}:command.{name}");
-        if registry.get_permission(&candidate).is_some() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    let name = dispatcher.primary_command_name(name);
+    let compact_name = name.replace('-', "");
+    [name, compact_name].into_iter().find_map(|name| {
+        ["minecraft", "vultrite"]
+            .into_iter()
+            .map(|namespace| format!("{namespace}:command.{name}"))
+            .find(|candidate| registry.has_permission(candidate))
+    })
 }
 
 fn register_permissions(registry: &PermissionRegistry) {
@@ -462,6 +462,21 @@ mod override_tests {
             .get_permission("minecraft:command.gamemode")
             .expect("gamemode permission should be registered");
         assert_eq!(permission.default, PermissionDefault::Allow);
+    }
+
+    #[test]
+    fn permission_override_for_tp_applies_to_teleport() {
+        let mut commands = CommandsConfig::default();
+        permission(&mut commands, "tp", PermissionLvl::Zero);
+        let manager = PermissionManager::new();
+        let dispatcher = default_dispatcher(&manager, &commands);
+
+        assert_eq!(dispatcher.primary_command_name("tp"), "teleport");
+        assert!(manager.has_permission(
+            &uuid::Uuid::nil(),
+            "minecraft:command.teleport",
+            PermissionLvl::Zero,
+        ));
     }
 
     #[test]

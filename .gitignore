@@ -112,6 +112,7 @@ data/*
 /assets/datapack/
 
 # project's configurations
+/vultrite.toml
 pumpkin.toml
 nethernet-key.der
 .pumpkin-server-id
@@ -123,6 +124,9 @@ nethernet-key.der
 .vscode/settings.json
 
 # Documentation
+/Vultrite-Docs/
+/Vultrite-Plugin-Template-native/
+/Vultrite-Plugin-Template-wasm/
 docs/.vitepress/dist
 docs/.vitepress/cache
 node_modules
