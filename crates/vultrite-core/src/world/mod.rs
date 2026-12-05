@@ -329,6 +329,7 @@ pub struct World {
     pub raids: std::sync::Mutex<raid::Raids>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
+    pub(crate) destroyed_end_crystals: std::sync::Mutex<Vec<Uuid>>,
     pub spawn_state: ArcSwap<SpawnState>,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -528,6 +529,7 @@ impl World {
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raid::Raids::default()),
             dragon_fight,
+            destroyed_end_crystals: std::sync::Mutex::new(Vec::new()),
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),

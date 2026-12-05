@@ -89,7 +89,7 @@ impl EntityBase for EndCrystalEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.is_invulnerable() {
+        if self.is_invulnerable() || self.entity.is_removed() {
             return false;
         }
 
@@ -109,10 +109,13 @@ impl EntityBase for EndCrystalEntity {
             world.run_explosion(&explosion.with_indirect_source(cause));
         }
 
-        if let Some(ref fight_mutex) = world.dragon_fight
-            && let Ok(mut fight) = fight_mutex.lock()
-        {
-            fight.on_crystal_destroyed(&world, self.entity.entity_uuid);
+        if world.dragon_fight.is_some() {
+            // Respawn explosions can damage crystals while the fight lock is held.
+            world
+                .destroyed_end_crystals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(self.entity.entity_uuid);
         }
 
         true

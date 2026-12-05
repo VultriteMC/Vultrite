@@ -83,6 +83,44 @@ mod tests {
         assert!(fight.dragon_uuid.is_none());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn respawn_finishes_when_ritual_explosions_damage_nearby_crystals()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world_in_dimension(&folder, Dimension::THE_END);
+        let (completed, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut fight = world.dragon_fight.as_ref().unwrap().lock().unwrap();
+            fight.previously_killed = true;
+            fight.dragon_killed = true;
+            fight.respawn_stage = Some(DragonRespawnStage::SummoningDragon);
+            fight.respawn_time = 100;
+
+            for x in [0.5, 6.5] {
+                let crystal = Arc::new(EndCrystalEntity::new(Entity::new(
+                    world.clone(),
+                    Vector3::new(x, 65.0, 0.5),
+                    &EntityType::END_CRYSTAL,
+                )));
+                fight.respawn_crystals.push(crystal.get_entity().entity_uuid);
+                world.spawn_entity_non_save(crystal);
+            }
+
+            fight.tick_respawn_stage(&world, DragonRespawnStage::SummoningDragon);
+            assert!(fight.respawn_stage.is_none());
+            assert!(fight.dragon_uuid.is_some());
+            assert!(!fight.dragon_killed);
+            assert!(!world.destroyed_end_crystals.lock().unwrap().is_empty());
+            drop(fight);
+
+            DragonFight::tick(world.dragon_fight.as_ref().unwrap(), &world);
+            assert!(world.destroyed_end_crystals.lock().unwrap().is_empty());
+            completed.send(()).unwrap();
+        });
+        result.recv_timeout(std::time::Duration::from_secs(5))?;
+        Ok(())
+    }
 }
 
 // ── DragonFight ───────────────────────────────────────────────────────────────
@@ -189,6 +227,23 @@ impl DragonFight {
         let mut fight = fight_mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let destroyed_crystals = std::mem::take(
+            &mut *world
+                .destroyed_end_crystals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !destroyed_crystals.is_empty() {
+            if fight.respawn_stage.is_some()
+                && destroyed_crystals
+                    .iter()
+                    .any(|uuid| fight.respawn_crystals.contains(uuid))
+            {
+                fight.abort_respawn_sequence(world);
+            }
+            fight.update_crystal_count(world);
+        }
 
         let players = world.players.load();
         if !players.iter().any(|player| fight.in_arena(player.position())) {
@@ -571,7 +626,9 @@ impl DragonFight {
         for spike in &spikes {
             let (min_x, min_y, min_z, max_x, max_y, max_z) = spike.top_bounding_box();
             for entity in entities.iter() {
-                if entity.get_entity().entity_type == &EntityType::END_CRYSTAL {
+                if entity.get_entity().entity_type == &EntityType::END_CRYSTAL
+                    && !entity.get_entity().is_removed()
+                {
                     let pos = entity.get_entity().pos.load();
                     if pos.x >= min_x
                         && pos.x <= max_x
@@ -590,14 +647,6 @@ impl DragonFight {
     }
 
     // ── Crystal destruction ───────────────────────────────────────────────────
-
-    pub fn on_crystal_destroyed(&mut self, world: &Arc<World>, crystal_uuid: Uuid) {
-        if self.respawn_stage.is_some() && self.respawn_crystals.contains(&crystal_uuid) {
-            self.abort_respawn_sequence(world);
-        } else {
-            self.update_crystal_count(world);
-        }
-    }
 
     pub fn abort_respawn_sequence(&mut self, world: &Arc<World>) {
         debug!("Aborting dragon respawn sequence.");
@@ -645,7 +694,9 @@ impl DragonFight {
         for (dx, dz) in offsets {
             let target_pos = BlockPos::new(center.0.x + dx, center.0.y, center.0.z + dz);
             let found = entities.iter().find(|e| {
-                if e.get_entity().entity_type != &EntityType::END_CRYSTAL {
+                if e.get_entity().entity_type != &EntityType::END_CRYSTAL
+                    || e.get_entity().is_removed()
+                {
                     return false;
                 }
                 let pos = e.get_entity().pos.load();
@@ -721,14 +772,14 @@ impl DragonFight {
         for uuid in &self.respawn_crystals {
             if let Some(e) = entities
                 .iter()
-                .find(|e| e.get_entity().entity_uuid == *uuid)
+                .find(|e| e.get_entity().entity_uuid == *uuid && !e.get_entity().is_removed())
                 && let Some(crystal) = e.cast_any().downcast_ref::<EndCrystalEntity>()
             {
                 live_crystals.push(crystal);
             }
         }
 
-        if live_crystals.is_empty() {
+        if live_crystals.is_empty() || live_crystals.len() != self.respawn_crystals.len() {
             self.abort_respawn_sequence(world);
             return;
         }
