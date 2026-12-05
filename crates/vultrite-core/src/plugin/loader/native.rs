@@ -354,9 +354,37 @@ extern "C" fn host_send_title(
         .color_named(NamedColor::Green)
         .bold();
     let s = TextComponent::text(sub_str.to_string()).color_named(NamedColor::Gray);
+    show_plugin_title(player, &t, &s, stay_ticks);
+}
+
+extern "C" fn host_send_title_components(
+    player: *const c_void,
+    title: *const u8,
+    title_len: usize,
+    subtitle: *const u8,
+    subtitle_len: usize,
+    stay_ticks: i32,
+) -> u8 {
+    if player.is_null() {
+        return 0;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    let title = unsafe { NativeServerPluginMetadata::str_from_raw(title, title_len) };
+    let subtitle = unsafe { NativeServerPluginMetadata::str_from_raw(subtitle, subtitle_len) };
+    let (Ok(title), Ok(subtitle)) = (
+        serde_json::from_str::<TextComponent>(title),
+        serde_json::from_str::<TextComponent>(subtitle),
+    ) else {
+        return 0;
+    };
+    show_plugin_title(player, &title, &subtitle, stay_ticks);
+    1
+}
+
+fn show_plugin_title(player: &Player, title: &TextComponent, subtitle: &TextComponent, stay_ticks: i32) {
     player.send_title_animation(10, stay_ticks, 10);
-    player.show_title(&t, &TitleMode::Title);
-    player.show_title(&s, &TitleMode::SubTitle);
+    player.show_title(title, &TitleMode::Title);
+    player.show_title(subtitle, &TitleMode::SubTitle);
 }
 
 extern "C" fn host_send_message(player: *const c_void, msg: *const u8, msg_len: usize, color: u8) {
@@ -633,6 +661,9 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
 // Optional, versioned exports preserve the layout of the host table.
 type SendJavaChatComponentFn = extern "C" fn(*const c_void, *const u8, usize) -> u8;
 type NativeChatInitFn = extern "C" fn(SendJavaChatComponentFn);
+type SendTitleComponentsFn =
+    extern "C" fn(*const c_void, *const u8, usize, *const u8, usize, i32) -> u8;
+type NativeTitleInitFn = extern "C" fn(SendTitleComponentsFn);
 type SendActionBarFn =
     extern "C" fn(*const c_void, usize, *const u8, usize, *const u8, usize, u8);
 type NativeActionBarInitFn = extern "C" fn(SendActionBarFn);
@@ -758,6 +789,7 @@ struct NativeCAbiPlugin {
     init_fn: NativeServerInitFn,
     unload_fn: Option<NativeServerUnloadFn>,
     chat_init: Option<NativeChatInitFn>,
+    title_init: Option<NativeTitleInitFn>,
     action_bar_init: Option<NativeActionBarInitFn>,
     console_init: Option<NativeConsoleInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
@@ -772,6 +804,7 @@ impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
         let chat_init = self.chat_init;
+        let title_init = self.title_init;
         let action_bar_init = self.action_bar_init;
         let console_init = self.console_init;
         let permission_check = self.permission_check;
@@ -798,6 +831,9 @@ impl Plugin for NativeCAbiPlugin {
             };
             if let Some(init) = chat_init {
                 init(host_send_java_chat_component);
+            }
+            if let Some(init) = title_init {
+                init(host_send_title_components);
             }
             if let Some(init) = action_bar_init {
                 init(host_send_action_bar);
@@ -895,6 +931,12 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|symbol| *symbol)
                 };
+                let title_init = unsafe {
+                    library
+                        .get::<NativeTitleInitFn>(b"server_plugin_init_title_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let action_bar_init = unsafe {
                     library
                         .get::<NativeActionBarInitFn>(b"server_plugin_init_action_bar_api_v1\0")
@@ -923,6 +965,7 @@ impl PluginLoader for NativePluginLoader {
                     init_fn,
                     unload_fn,
                     chat_init,
+                    title_init,
                     action_bar_init,
                     console_init,
                     permission_check,
