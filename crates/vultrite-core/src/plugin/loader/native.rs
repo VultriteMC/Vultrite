@@ -391,6 +391,31 @@ extern "C" fn host_send_java_chat_component(
     1
 }
 
+extern "C" fn host_send_action_bar(
+    ctx: *const c_void,
+    player_address: usize,
+    uuid: *const u8,
+    uuid_len: usize,
+    msg: *const u8,
+    msg_len: usize,
+    color: u8,
+) {
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*(ctx.cast::<Context>()) };
+    let uuid = unsafe { NativeServerPluginMetadata::str_from_raw(uuid, uuid_len) };
+    // Compare with the live player; the original handle may have gone stale.
+    if let Ok(uuid) = uuid::Uuid::parse_str(uuid)
+        && let Some(player) = ctx.server.get_player_by_uuid(uuid)
+        && std::ptr::from_ref(player.as_ref()) as usize == player_address
+    {
+        let msg = unsafe { NativeServerPluginMetadata::str_from_raw(msg, msg_len) };
+        let component = TextComponent::text(msg.to_string()).color_named(color_from_u8(color));
+        player.show_title(&component, &TitleMode::ActionBar);
+    }
+}
+
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {
     if player.is_null() {
         return;
@@ -608,6 +633,9 @@ extern "C" fn host_register_callbacks(ctx: *const c_void, callbacks: ServerPlugi
 // Optional, versioned exports preserve the layout of the host table.
 type SendJavaChatComponentFn = extern "C" fn(*const c_void, *const u8, usize) -> u8;
 type NativeChatInitFn = extern "C" fn(SendJavaChatComponentFn);
+type SendActionBarFn =
+    extern "C" fn(*const c_void, usize, *const u8, usize, *const u8, usize, u8);
+type NativeActionBarInitFn = extern "C" fn(SendActionBarFn);
 type RegisterConsoleCommandFn = extern "C" fn(
     *const c_void,
     *const u8,
@@ -730,6 +758,7 @@ struct NativeCAbiPlugin {
     init_fn: NativeServerInitFn,
     unload_fn: Option<NativeServerUnloadFn>,
     chat_init: Option<NativeChatInitFn>,
+    action_bar_init: Option<NativeActionBarInitFn>,
     console_init: Option<NativeConsoleInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
     permission_init: Option<NativePermissionInitFn>,
@@ -743,6 +772,7 @@ impl Plugin for NativeCAbiPlugin {
     fn on_load(&self, server: Arc<Context>) -> PluginFuture<'_, Result<(), String>> {
         let init_fn = self.init_fn;
         let chat_init = self.chat_init;
+        let action_bar_init = self.action_bar_init;
         let console_init = self.console_init;
         let permission_check = self.permission_check;
         let permission_init = self.permission_init;
@@ -768,6 +798,9 @@ impl Plugin for NativeCAbiPlugin {
             };
             if let Some(init) = chat_init {
                 init(host_send_java_chat_component);
+            }
+            if let Some(init) = action_bar_init {
+                init(host_send_action_bar);
             }
             if let Some(init) = console_init {
                 init(host_register_console_command);
@@ -862,6 +895,12 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|symbol| *symbol)
                 };
+                let action_bar_init = unsafe {
+                    library
+                        .get::<NativeActionBarInitFn>(b"server_plugin_init_action_bar_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let console_init = unsafe {
                     library
                         .get::<NativeConsoleInitFn>(b"server_plugin_init_console_api_v1\0")
@@ -884,6 +923,7 @@ impl PluginLoader for NativePluginLoader {
                     init_fn,
                     unload_fn,
                     chat_init,
+                    action_bar_init,
                     console_init,
                     permission_check,
                     permission_init,
