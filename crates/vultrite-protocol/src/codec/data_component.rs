@@ -2502,25 +2502,35 @@ impl DataComponentCodec<Self> for MapPostProcessingImpl {
     }
 }
 
+const MAX_CHARGED_PROJECTILES: usize = 1024;
+
 impl DataComponentCodec<Self> for ChargedProjectilesImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.projectiles.len() as i32))?;
-        for _ in &self.projectiles {
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
+        if self.projectiles.len() > MAX_CHARGED_PROJECTILES {
+            return Err(WritingError::Message("Too many charged projectiles".into()));
+        }
+        let projectiles: Vec<_> = self
+            .projectiles
+            .iter()
+            .filter_map(vultrite_data::item_stack::ItemStack::read_item_stack)
+            .filter(|stack| !stack.is_empty())
+            .collect();
+        seq.write_var_int(&VarInt::from(projectiles.len() as i32))?;
+        for projectile in &projectiles {
+            serialize_item_stack_template(projectile, seq)?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_PROJECTILES: usize = 1024;
-        let len = read_count(seq, MAX_PROJECTILES)?;
+        let len = read_count(seq, MAX_CHARGED_PROJECTILES)?;
         let mut projectiles = Vec::with_capacity(len);
         for _ in 0..len {
-            let _ = deserialize_item_stack_template(seq)?;
-            projectiles.push(vultrite_nbt::compound::NbtCompound::new());
+            let stack = deserialize_item_stack_template(seq)?;
+            let projectile = stack
+                .to_nbt()
+                .ok_or_else(|| ReadingError::Message("Invalid charged projectile stack".into()))?;
+            projectiles.push(projectile);
         }
         Ok(Self { projectiles })
     }
@@ -3647,6 +3657,51 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charged_crossbow_inventory_packets_match_java_26_3() {
+        use std::borrow::Cow;
+        use vultrite_data::{item::Item, item_stack::ItemStack};
+        use vultrite_util::version::JavaMinecraftVersion;
+
+        use crate::codec::item_stack_seralizer::ItemStackSerializer;
+        use crate::java::client::play::{CSetContainerContent, CSetContainerSlot};
+        use crate::{ClientPacket, ServerPacket};
+
+        let arrow = ItemStack::new(1, &Item::ARROW).to_nbt().unwrap();
+        let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        crossbow.set_data_component(ChargedProjectilesImpl {
+            // Older decoders stored an empty compound for a received projectile.
+            projectiles: vec![arrow.clone(), vultrite_nbt::compound::NbtCompound::new()],
+        });
+        let crossbow = ItemStackSerializer(Cow::Owned(crossbow));
+        let empty = ItemStackSerializer(Cow::Borrowed(ItemStack::EMPTY));
+        let version = JavaMinecraftVersion::V_26_3;
+
+        // Count, crossbow id, patch counts, charged_projectiles id, list length,
+        // then the arrow template (item id, count, patch counts).
+        let wire_stack = [1, 0xd3, 0x0b, 1, 0, 51, 1, 0xf1, 0x07, 1, 0, 0];
+        let mut slot_bytes = Vec::new();
+        CSetContainerSlot::new(0, 0, 5, &crossbow)
+            .write_packet_data(&mut slot_bytes, &version)
+            .unwrap();
+        assert_eq!(slot_bytes, [&[0, 0, 0, 5][..], &wire_stack].concat());
+
+        let mut content_bytes = Vec::new();
+        CSetContainerContent::new(VarInt(0), VarInt(0), &[crossbow, empty.clone()], &empty)
+            .write_packet_data(&mut content_bytes, &version)
+            .unwrap();
+        assert_eq!(content_bytes, [&[0, 0, 2][..], &wire_stack, &[0, 0]].concat());
+
+        let mut data = content_bytes.as_slice();
+        let decoded = CSetContainerContent::read(&mut data, &version).unwrap();
+        let charged = decoded.slot_data[0]
+            .0
+            .get_data_component::<ChargedProjectilesImpl>()
+            .unwrap();
+        assert_eq!(charged.projectiles, vec![arrow]);
+        assert!(data.is_empty());
+    }
 
     fn textured_profile() -> ProfileImpl {
         ProfileImpl {
