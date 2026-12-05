@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use vultrite_util::PermissionLvl;
-use serde::{Deserialize, Serialize};
 
 /// Configuration for command handling and execution.
 ///
@@ -43,18 +44,56 @@ pub struct CommandsConfig {
     pub overrides: HashMap<String, CommandOverride>,
     /// Permission nodes inherited by all players, before personal attachments
     /// and plugin decisions. Missing nodes and `"inherit"` use registered defaults.
+    /// Use `"true"` to grant a node or `"false"` to deny it.
     pub default_permissions: HashMap<String, DefaultPermission>,
 }
 
 /// A permission setting in `commands.default_permissions`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultPermission {
     /// Uses the permission's registered default, including its operator level.
     Inherit,
     /// Grants or denies the node for players at any operator level.
-    #[serde(untagged)]
     Override(bool),
+}
+
+impl Serialize for DefaultPermission {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Inherit => "inherit",
+            Self::Override(true) => "true",
+            Self::Override(false) => "false",
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for DefaultPermission {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PermissionVisitor;
+
+        impl de::Visitor<'_> for PermissionVisitor {
+            type Value = DefaultPermission;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("\"inherit\", \"true\", \"false\", or a boolean")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "inherit" => Ok(DefaultPermission::Inherit),
+                    "true" => Ok(DefaultPermission::Override(true)),
+                    "false" => Ok(DefaultPermission::Override(false)),
+                    _ => Err(E::unknown_variant(value, &["inherit", "true", "false"])),
+                }
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(DefaultPermission::Override(value))
+            }
+        }
+
+        deserializer.deserialize_any(PermissionVisitor)
+    }
 }
 
 impl CommandsConfig {

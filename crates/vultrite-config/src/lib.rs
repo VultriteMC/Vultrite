@@ -608,8 +608,10 @@ default_level_name = "my-precious-world"
 unknown_setting = "preserve me"
 
 [commands.default_permissions]
-'minecraft:command.teleport'  =  true # allow teleport
-"vultrite:command.tps" = false
+'minecraft:command.teleport'  =  "true" # allow teleport
+"vultrite:command.tps" = "false"
+"example:legacy-allow" = true
+"example:legacy-deny" = false
 "another-plugin:use" = "inherit"
 "#,
         )
@@ -627,12 +629,27 @@ unknown_setting = "preserve me"
             commands.default_permission("vultrite:command.tps"),
             Some(false)
         );
+        assert_eq!(
+            commands.default_permission("example:legacy-allow"),
+            Some(true)
+        );
+        assert_eq!(
+            commands.default_permission("example:legacy-deny"),
+            Some(false)
+        );
         assert_eq!(commands.default_permission("example:use"), None);
+        let serialized = toml::Value::try_from(commands).unwrap();
+        let permissions = &serialized["default_permissions"];
+        assert_eq!(permissions["example:legacy-allow"].as_str(), Some("true"));
+        assert_eq!(permissions["example:legacy-deny"].as_str(), Some("false"));
+        assert_eq!(permissions["another-plugin:use"].as_str(), Some("inherit"));
         assert!(updated.contains("\"example:use\" = \"inherit\""));
         assert!(updated.contains("\"another-plugin:use\" = \"inherit\""));
         assert!(updated.contains("unknown_setting = \"preserve me\""));
         assert!(updated.contains("# Keep this local setting and the permission comments."));
-        assert!(updated.contains("'minecraft:command.teleport'  =  true # allow teleport"));
+        assert!(updated.contains("'minecraft:command.teleport'  =  \"true\" # allow teleport"));
+        assert!(updated.contains("\"example:legacy-allow\" = true"));
+        assert!(updated.contains("\"example:legacy-deny\" = false"));
 
         VultriteConfig::sync_permission_catalog(dir.path(), &registry).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), updated);
