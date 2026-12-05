@@ -401,7 +401,7 @@ impl Level {
 
     pub async fn shutdown(&self) {
         let world_id = self.level_folder.root_folder.display();
-        info!("Saving level ({})...", world_id);
+        debug!("Saving level ({})...", world_id);
         self.cancel_token.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
@@ -418,7 +418,7 @@ impl Level {
         };
 
         let handle_count = handles.len();
-        info!("Joining {} threads for {}...", handle_count, world_id);
+        debug!("Joining {} threads for {}...", handle_count, world_id);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = std::thread::Builder::new()
             .name("Thread-Joiner".into())
@@ -462,9 +462,9 @@ impl Level {
 
         self.write_entity_chunks(chunks_to_write).await;
 
-        info!("Flushing chunk data to disk for {}...", world_id);
+        debug!("Flushing chunk data to disk for {}...", world_id);
         self.chunk_saver.flush_all().await;
-        info!("Flushing entity data to disk for {}...", world_id);
+        debug!("Flushing entity data to disk for {}...", world_id);
         self.entity_saver.flush_all().await;
     }
 

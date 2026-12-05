@@ -412,7 +412,7 @@ impl VultriteServer {
                                 match autosave_server.save_all().await {
                                     Ok(()) => {
                                         if autosave_cfg.log_saves {
-                                            info!("Auto-save completed successfully.");
+                                            debug!("Auto-save completed successfully.");
                                         }
                                     }
                                     Err(err) => {
@@ -669,11 +669,7 @@ impl VultriteServer {
 
         self.unload_plugins().await;
 
-        info!("Starting save.");
-
         self.server.shutdown().await;
-
-        info!("Completed save!");
     }
 
     #[allow(clippy::too_many_lines)]

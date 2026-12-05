@@ -1036,7 +1036,7 @@ impl GenerationSchedule {
             return;
         }
 
-        info!(
+        debug!(
             "Saving {} chunks (collected from {} holders)...",
             chunks.len(),
             self.chunk_map.len()
@@ -1355,7 +1355,7 @@ impl GenerationSchedule {
                 self.save_all_chunk(false);
             }
             if level.shut_down_chunk_system.load(Relaxed) {
-                info!("Saving chunks before shutdown...");
+                debug!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue();
                 self.save_all_chunk(true);
@@ -1415,7 +1415,7 @@ impl GenerationSchedule {
 
                 if level.shut_down_chunk_system.load(Relaxed) {
                     self.queue.push(task);
-                    info!("Shutdown detected during task processing, saving chunks...");
+                    debug!("Shutdown detected during task processing, saving chunks...");
                     self.save_all_chunk(true);
                     break 'out2;
                 }
@@ -1510,7 +1510,7 @@ impl GenerationSchedule {
                                 .blocking_send(std::mem::take(&mut io_batch))
                                 .is_err()
                         {
-                            info!("IO read thread closed, saving remaining chunks...");
+                            debug!("IO read thread closed, saving remaining chunks...");
                             self.save_all_chunk(true);
                             break 'out2;
                         }
@@ -1522,7 +1522,7 @@ impl GenerationSchedule {
                                 .blocking_send(std::mem::take(&mut io_batch))
                                 .is_err()
                         {
-                            info!("IO read thread closed, saving remaining chunks...");
+                            debug!("IO read thread closed, saving remaining chunks...");
                             self.save_all_chunk(true);
                             break 'out2;
                         }
@@ -1653,7 +1653,7 @@ impl GenerationSchedule {
                     .blocking_send(std::mem::take(&mut io_batch))
                     .is_err()
             {
-                info!("IO read thread closed, saving remaining chunks...");
+                debug!("IO read thread closed, saving remaining chunks...");
                 self.save_all_chunk(true);
             }
 
@@ -1740,7 +1740,7 @@ impl GenerationSchedule {
                 }
             }
         }
-        info!(
+        debug!(
             "schedule: waiting for {} generation tasks to finish",
             self.running_task_count
         );
