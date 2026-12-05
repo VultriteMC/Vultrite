@@ -77,6 +77,8 @@ Bedrock. Endereços, opções de transporte e autenticação são preservados.
 
 ## Estrutura do Projeto
 
+- [Documentação do Vultrite](https://github.com/VultriteMC/Vultrite-Docs).
+- Templates de plugins [nativo](https://github.com/VultriteMC/Vultrite-Plugin-Template-native) e [Wasm](https://github.com/VultriteMC/Vultrite-Plugin-Template-wasm).
 - `crates/vultrite` — Binário principal do servidor (`vultrite.exe`).
 - `crates/vultrite-core` — Núcleo do servidor (entidades, blocos, itens, comandos, rede e tick).
 - `crates/vultrite-world` — Carregamento, geração, iluminação e salvamento de chunks.
