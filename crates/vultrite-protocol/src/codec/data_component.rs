@@ -2476,15 +2476,32 @@ impl DataComponentCodec<Self> for DyeImpl {
     }
 }
 
-impl DataComponentCodec<Self> for MapDecorationsImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
+// Vanilla uses network NBT when a component declares a persistence codec
+// without a dedicated stream codec.
+macro_rules! nbt_component_codec {
+    ($component:ty) => {
+        impl DataComponentCodec<Self> for $component {
+            fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+                seq.write_nbt(self.write_data())
+            }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self)
-    }
+            fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+                seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?
+                    .as_ref()
+                    .and_then(Self::read_data)
+                    .ok_or_else(|| {
+                        ReadingError::Message(concat!("Invalid ", stringify!($component)).into())
+                    })
+            }
+        }
+    };
 }
+
+nbt_component_codec!(MapDecorationsImpl);
+nbt_component_codec!(DebugStickStateImpl);
+nbt_component_codec!(RecipesImpl);
+nbt_component_codec!(LockImpl);
+nbt_component_codec!(ContainerLootImpl);
 
 impl DataComponentCodec<Self> for MapPostProcessingImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
@@ -2655,18 +2672,6 @@ impl DataComponentCodec<Self> for TrimImpl {
         let material = read_holder_reference(seq, TrimMaterial::all(), "trim material")?;
         let pattern = read_holder_reference(seq, TrimPattern::all(), "trim pattern")?;
         Ok(Self::new(material, pattern))
-    }
-}
-
-impl DataComponentCodec<Self> for DebugStickStateImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
-
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            properties: Vec::new(),
-        })
     }
 }
 
@@ -2876,18 +2881,6 @@ impl DataComponentCodec<Self> for ProvidesBannerPatternsImpl {
             Cow::Owned(format!("#{tag}"))
         };
         Ok(Self { key })
-    }
-}
-
-impl DataComponentCodec<Self> for RecipesImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
-
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            recipes: Cow::Borrowed(&[]),
-        })
     }
 }
 
@@ -3240,31 +3233,6 @@ impl DataComponentCodec<Self> for SulfurCubeContentImpl {
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let item = deserialize_item_stack_template(seq)?;
         Ok(Self { item })
-    }
-}
-
-impl DataComponentCodec<Self> for LockImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
-
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            predicate: vultrite_nbt::compound::NbtCompound::new(),
-        })
-    }
-}
-
-impl DataComponentCodec<Self> for ContainerLootImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
-
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            loot_table: String::new(),
-            seed: 0,
-        })
     }
 }
 
@@ -3657,6 +3625,39 @@ impl DataComponentCodec<Self> for WaxedImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_slot_encodes_nbt_for_recipe_book_contents() {
+        use vultrite_data::{item::Item, item_stack::ItemStack};
+
+        use crate::codec::item_stack_seralizer::ItemStackSerializer;
+        use crate::java::client::play::CSetContainerSlot;
+        use crate::{ClientPacket, ServerPacket};
+
+        let recipes = RecipesImpl {
+            recipes: Cow::Owned(vec![Cow::Borrowed("minecraft:stick")]),
+        };
+        let mut book = ItemStack::new(1, &Item::KNOWLEDGE_BOOK);
+        book.set_data_component(recipes.clone());
+        let book = ItemStackSerializer::from(book);
+        let version = JavaMinecraftVersion::V_26_3;
+
+        let mut bytes = Vec::new();
+        CSetContainerSlot::new(0, 0, 36, &book)
+            .write_packet_data(&mut bytes, &version)
+            .unwrap();
+        // An unnamed NBT list with one string is part of the slot payload.
+        let recipe_nbt = [&[9, 8, 0, 0, 0, 1, 0, 15][..], b"minecraft:stick"].concat();
+        assert!(bytes.ends_with(&recipe_nbt));
+
+        let mut input = bytes.as_slice();
+        let decoded = CSetContainerSlot::read(&mut input, &version).unwrap();
+        assert_eq!(
+            decoded.slot_data.0.get_data_component::<RecipesImpl>(),
+            Some(&recipes),
+        );
+        assert!(input.is_empty());
+    }
 
     #[test]
     fn charged_crossbow_inventory_packets_match_java_26_3() {

@@ -54,6 +54,20 @@ impl JavaClient {
         let pos = Vector3::new(packet.x, packet.y, packet.z);
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
+        if !player.is_chunk_ready_for_movement(old_pos)
+            || !player.is_chunk_ready_for_movement(pos)
+        {
+            self.client_vehicle_is_floating
+                .store(false, Ordering::Relaxed);
+            self.try_send_packet(&vultrite_protocol::java::client::play::CMoveVehicle::new(
+                old_pos.x,
+                old_pos.y,
+                old_pos.z,
+                vehicle_entity.yaw.load(),
+                vehicle_entity.pitch.load(),
+            ));
+            return;
+        }
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.

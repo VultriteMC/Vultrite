@@ -44,6 +44,16 @@ pub enum ClientMoveOutcome {
 }
 
 impl Player {
+    pub(crate) fn is_chunk_ready_for_movement(&self, position: Vector3<f64>) -> bool {
+        let chunk = position.to_block_pos().chunk_position();
+        self.world().level.is_chunk_loaded(&chunk)
+            && self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_chunk_ready(&chunk)
+    }
+
     const fn clamp_horizontal(pos: f64) -> f64 {
         pos.clamp(-3.0E7, 3.0E7)
     }
@@ -276,6 +286,21 @@ impl Player {
         }
 
         let pos = target.unwrap_or(last_pos);
+        if let ClientPlatform::Java(client) = self.client.as_ref()
+            && !self.is_spectator()
+            && (!self.is_chunk_ready_for_movement(last_pos)
+                || (pos.to_block_pos().chunk_position() != last_pos.to_block_pos().chunk_position()
+                    && !self.is_chunk_ready_for_movement(pos)))
+        {
+            client.reset_flying_ticks();
+            self.apply_and_broadcast_look(requested);
+            if pos != last_pos {
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+            return ClientMoveOutcome::Ignored;
+        }
+
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
 
@@ -500,5 +525,67 @@ fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
 fn dismount_if_riding(entity: &crate::entity::Entity) {
     if let Some(vehicle) = entity.get_vehicle() {
         vehicle.get_entity().remove_passenger(entity.entity_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use vultrite_data::dimension::Dimension;
+    use vultrite_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn java_move_waits_until_the_destination_chunk_is_sent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ChunkTest")?;
+        player.set_client_loaded(true);
+        let start = Vector3::new(15.9, 100.0, 0.5);
+        let destination = Vector3::new(16.1, 99.5, 0.5);
+        player.get_entity().set_pos(start);
+        let start_chunk = start.to_block_pos().chunk_position();
+        let destination_chunk = destination.to_block_pos().chunk_position();
+        for chunk in [start_chunk, destination_chunk] {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(start_chunk);
+
+        let movement = ClientMove {
+            position: Some(destination),
+            yaw: None,
+            pitch: None,
+            head_yaw: None,
+            on_ground: false,
+            horizontal_collision: false,
+        };
+        assert_eq!(
+            player.apply_client_move(&server, movement),
+            ClientMoveOutcome::Rejected
+        );
+        assert_eq!(player.position(), start);
+        assert_eq!(player.get_entity().fall_distance.load(), 0.0);
+
+        *player.awaiting_teleport.lock().unwrap() = None;
+        player
+            .chunk_sender
+            .lock()
+            .unwrap()
+            .mark_sent_out_of_band(destination_chunk);
+        assert_eq!(
+            player.apply_client_move(&server, movement),
+            ClientMoveOutcome::Applied
+        );
+        assert_eq!(player.position(), destination);
+        Ok(())
     }
 }

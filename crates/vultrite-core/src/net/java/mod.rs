@@ -268,69 +268,15 @@ impl JavaClient {
             return;
         };
 
-        let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
-        let mut keep_alive_interval =
-            tokio::time::interval(std::time::Duration::from_secs(keep_alive_time.max(1)));
-        let timeout_duration =
-            std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
-
-        // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
-        keep_alive_interval.tick().await;
-
-        loop {
-            tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
-                        self.kick(vultrite_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
-                        break;
-                    }
-
-                    let keep_alive_id = i64::from(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i32,
-                    );
-
-                    self.keep_alive_id.store(keep_alive_id);
-                    self.wait_for_keep_alive.store(true, Ordering::Relaxed);
-                    self.last_keep_alive_time.store(Instant::now());
-                    {
-                        let mut pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.push((keep_alive_id, Instant::now()));
-                        if pending.len() > 16 {
-                            pending.remove(0);
-                        }
-                    }
-                    let packet = vultrite_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
-                    self.enqueue_client_packet(&packet).await;
-                }
-
-                () = self.close_token.cancelled() => {
-                    break;
-                }
-
-                // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
-                    let Some(packet) = packet_opt else {
-                        break;
-                    };
+        let config = &server.advanced_config.networking.java;
+        self.last_packet_time.store(Instant::now());
+        // Keep the reader alive across timer ticks. Dropping a partially read Java
+        // frame would leave the next read in the middle of that frame.
+        tokio::select! {
+            () = self.run_play_keep_alives(config.keep_alive_time) => {}
+            () = async {
+                while let Some(packet) = self.get_packet_with_reader(&mut network_reader).await {
                     self.last_packet_time.store(Instant::now());
-
                     if !self.packet_limiter.check_packet() {
                         warn!(
                             "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
@@ -338,22 +284,51 @@ impl JavaClient {
                             self.gameprofile.name,
                             self.packet_limiter.max_rate()
                         );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
+                        self.kick(TextComponent::text(config.packet_limiter.kick_message.clone())).await;
                         break;
                     }
-
                     player.inbound_packets.push(packet);
                 }
+            } => {}
+        }
+    }
+
+    async fn run_play_keep_alives(&self, keep_alive_time: u64) {
+        let period = std::time::Duration::from_secs(keep_alive_time.max(1));
+        let timeout = period.saturating_mul(2);
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
+
+        loop {
+            interval.tick().await;
+            // Replies share the game's inbound queue. Activity on the actual socket
+            // takes precedence while world ticks are busy catching up.
+            let sent_at = Instant::now();
+            if self.last_packet_time.load().elapsed() >= timeout {
+                self.kick(vultrite_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
+                break;
             }
+
+            let keep_alive_id = i64::from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i32,
+            );
+            self.keep_alive_id.store(keep_alive_id);
+            self.wait_for_keep_alive.store(true, Ordering::Relaxed);
+            self.last_keep_alive_time.store(sent_at);
+            {
+                let mut pending = self
+                    .pending_keep_alives
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.retain(|(_, time)| time.elapsed() < timeout);
+                pending.push((keep_alive_id, sent_at));
+            }
+            let packet = vultrite_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
+            self.enqueue_client_packet(&packet).await;
         }
     }
 

@@ -51,6 +51,40 @@ pub enum DragonRespawnStage {
     End,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use vultrite_data::dimension::Dimension;
+    use vultrite_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn active_podium_recovers_a_killed_dragon_before_block_entities_load()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world_in_dimension(&folder, Dimension::THE_END);
+        for x in -1..=0 {
+            for z in -1..=0 {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+            }
+        }
+        let podium = BlockPos::new(0, 64, 0);
+        super::super::end_podium::place(&world, podium, true);
+        world.block_entities.clear();
+
+        let mut fight = DragonFight::new();
+        fight.scan_state(&world);
+        assert_eq!(fight.exit_portal_location, Some(podium));
+        assert!(fight.dragon_killed);
+        assert!(fight.has_previously_killed_dragon());
+        assert!(fight.dragon_uuid.is_none());
+        Ok(())
+    }
+}
+
 // ── DragonFight ───────────────────────────────────────────────────────────────
 
 pub struct DragonFight {
@@ -156,15 +190,9 @@ impl DragonFight {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // 1. Update boss-bar recipients every 20 ticks
-        fight.ticks_since_last_player_scan += 1;
-        if fight.ticks_since_last_player_scan >= TIME_BETWEEN_PLAYER_SCANS {
-            fight.update_players(world);
-            fight.ticks_since_last_player_scan = 0;
-        }
-
-        // Nothing to do without nearby players
-        if fight.bossbar_players.is_empty() {
+        let players = world.players.load();
+        if !players.iter().any(|player| fight.in_arena(player.position())) {
+            fight.remove_all_bossbar(world);
             return;
         }
 
@@ -172,21 +200,16 @@ impl DragonFight {
             return;
         }
 
-        // 2. One-time state scan on the first populated tick
+        // One-time state scan once the arena is loaded.
         if fight.needs_state_scanning {
             fight.scan_state(world);
             fight.needs_state_scanning = false;
         }
 
-        // 3. Respawn sequence
         if let Some(stage) = fight.respawn_stage {
             fight.tick_respawn_stage(world, stage);
             fight.respawn_time += 1;
-            return;
-        }
-
-        // 4. Normal fight ticking
-        if !fight.dragon_killed {
+        } else if !fight.dragon_killed {
             fight.ticks_since_dragon_seen += 1;
             if fight.dragon_uuid.is_none()
                 || fight.ticks_since_dragon_seen >= MAX_TICKS_BEFORE_DRAGON_RESPAWN
@@ -201,6 +224,13 @@ impl DragonFight {
                 fight.ticks_since_crystals_scanned = 0;
             }
         }
+
+        // Reconcile the fight before exposing the boss bar to a client.
+        fight.ticks_since_last_player_scan += 1;
+        if fight.ticks_since_last_player_scan >= TIME_BETWEEN_PLAYER_SCANS {
+            fight.update_players(world);
+            fight.ticks_since_last_player_scan = 0;
+        }
     }
 
     // ── State scanning ────────────────────────────────────────────────────────
@@ -208,7 +238,16 @@ impl DragonFight {
     pub fn scan_state(&mut self, world: &Arc<World>) {
         info!("Scanning for legacy world dragon fight...");
 
-        let active_portal_exists = Self::has_active_exit_portal(world);
+        // The podium blocks are available before its block entities finish loading.
+        let podium = self.find_exit_portal(world);
+        let active_portal_exists = podium.is_some_and(|pos| {
+            [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .into_iter()
+                .any(|(dx, dz)| {
+                    world.get_block(&BlockPos::new(pos.0.x + dx, pos.0.y, pos.0.z + dz))
+                        == &Block::END_PORTAL
+                })
+        }) || Self::has_active_exit_portal(world);
 
         if active_portal_exists {
             info!("Found that the dragon has been killed in this world already.");
@@ -216,7 +255,7 @@ impl DragonFight {
         } else {
             info!("Found that the dragon has not yet been killed in this world.");
             self.previously_killed = false;
-            if self.find_exit_portal(world).is_none() {
+            if podium.is_none() {
                 self.spawn_exit_portal(world, false);
             }
             self.spawn_crystals(world);
@@ -227,7 +266,10 @@ impl DragonFight {
             let entities = world.entities.load();
             entities
                 .iter()
-                .find(|e| e.get_entity().entity_type == &EntityType::ENDER_DRAGON)
+                .find(|e| {
+                    let entity = e.get_entity();
+                    entity.entity_type == &EntityType::ENDER_DRAGON && !entity.is_removed()
+                })
                 .map(|e| (e.get_entity().entity_uuid, e.clone()))
         };
 
@@ -404,7 +446,10 @@ impl DragonFight {
             let entities = world.entities.load();
             entities
                 .iter()
-                .find(|e| e.get_entity().entity_type == &EntityType::ENDER_DRAGON)
+                .find(|e| {
+                    let entity = e.get_entity();
+                    entity.entity_type == &EntityType::ENDER_DRAGON && !entity.is_removed()
+                })
                 .map(|e| e.get_entity().entity_uuid)
         };
 
@@ -1065,6 +1110,9 @@ impl DragonFight {
     }
 
     fn remove_all_bossbar(&mut self, world: &Arc<World>) {
+        if self.bossbar_players.is_empty() {
+            return;
+        }
         for player in world.players.load().iter() {
             if self.bossbar_players.contains(&player.gameprofile.id) {
                 player.remove_bossbar(self.bossbar_uuid);
@@ -1073,30 +1121,44 @@ impl DragonFight {
         self.bossbar_players.clear();
     }
 
-    fn update_players(&mut self, world: &Arc<World>) {
-        let players = world.players.load();
+    fn in_arena(&self, pos: Vector3<f64>) -> bool {
         let target_y = self.origin.0.y as f64 + DRAGON_SPAWN_Y as f64;
-        let origin_x = self.origin.0.x as f64;
-        let origin_z = self.origin.0.z as f64;
+        let dx = pos.x - self.origin.0.x as f64;
+        let dy = pos.y - target_y;
+        let dz = pos.z - self.origin.0.z as f64;
+        dx * dx + dy * dy + dz * dz < ARENA_RADIUS * ARENA_RADIUS
+    }
 
+    pub fn remove_player(&mut self, player: &crate::entity::player::Player) {
+        let id = player.gameprofile.id;
+        if self.bossbar_players.contains(&id) {
+            self.bossbar_players.retain(|uid| *uid != id);
+            player.remove_bossbar(self.bossbar_uuid);
+        }
+    }
+
+    fn update_players(&mut self, world: &Arc<World>) {
+        let dragon_present = self.dragon_uuid.is_some_and(|uuid| {
+            world.entities.load().iter().any(|entity| {
+                let entity = entity.get_entity();
+                entity.entity_uuid == uuid && !entity.is_removed()
+            })
+        });
+        if self.dragon_killed || !dragon_present {
+            self.remove_all_bossbar(world);
+            return;
+        }
+        let players = world.players.load();
         let current: Vec<Uuid> = players
             .iter()
-            .filter(|p| {
-                let pos = p.living_entity.entity.pos.load();
-                let dx = pos.x - origin_x;
-                let dy = pos.y - target_y;
-                let dz = pos.z - origin_z;
-                dx * dx + dy * dy + dz * dz < ARENA_RADIUS * ARENA_RADIUS
-            })
+            .filter(|p| self.in_arena(p.position()))
             .map(|p| p.gameprofile.id)
             .collect();
 
         // Add newly-in-range players
         for &uid in &current {
             if !self.bossbar_players.contains(&uid) {
-                if !self.dragon_killed
-                    && let Some(p) = players.iter().find(|p| p.gameprofile.id == uid)
-                {
+                if let Some(p) = players.iter().find(|p| p.gameprofile.id == uid) {
                     p.send_bossbar(&self.make_bossbar());
                 }
                 self.bossbar_players.push(uid);

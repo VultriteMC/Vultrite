@@ -5162,11 +5162,6 @@ impl Player {
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return;
                 };
-               new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
@@ -5240,6 +5235,11 @@ impl Player {
                 player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
+                new_world.players.rcu(|current_list| {
+                    let mut new_list = (**current_list).clone();
+                    new_list.push(player.clone());
+                    new_list
+                });
                 new_world.add_arriving_player(&player);
 
                 self.send_abilities_update();
@@ -5253,8 +5253,6 @@ impl Player {
                 self.send_health();
 
                 new_world.send_world_info(&player);
-                new_world.send_center_chunk(&player).await;
-
                 player.request_teleport(position, yaw, pitch);
 
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
@@ -6076,7 +6074,11 @@ impl Player {
         if !self.supports_player_loaded() {
             return;
         }
-        if !self.client_loaded.load(Ordering::Relaxed) {
+        if !self.client_loaded.load(Ordering::Relaxed)
+            && (!matches!(self.client.as_ref(), ClientPlatform::Java(_))
+                || self.is_spectator()
+                || self.is_chunk_ready_for_movement(self.position()))
+        {
             let timeout = self.client_loaded_timeout.load(Ordering::Relaxed);
             self.client_loaded_timeout
                 .store(timeout.saturating_sub(1), Ordering::Relaxed);
@@ -8896,7 +8898,11 @@ impl EntityBase for Player {
     }
 
     fn tick_in_void(&self, dyn_self: &dyn EntityBase) {
-        self.living_entity.tick_in_void(dyn_self);
+        if !matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            || self.is_chunk_ready_for_movement(self.position())
+        {
+            self.living_entity.tick_in_void(dyn_self);
+        }
     }
 }
 
