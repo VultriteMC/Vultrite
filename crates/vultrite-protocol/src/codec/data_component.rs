@@ -1956,16 +1956,6 @@ impl DataComponentCodec<Self> for EnchantmentGlintOverrideImpl {
     }
 }
 
-impl DataComponentCodec<Self> for IntangibleProjectileImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
-    }
-
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self)
-    }
-}
-
 impl DataComponentCodec<Self> for FoodImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.nutrition))?;
@@ -2497,6 +2487,7 @@ macro_rules! nbt_component_codec {
     };
 }
 
+nbt_component_codec!(IntangibleProjectileImpl);
 nbt_component_codec!(MapDecorationsImpl);
 nbt_component_codec!(DebugStickStateImpl);
 nbt_component_codec!(RecipesImpl);
@@ -3670,23 +3661,42 @@ mod tests {
         use crate::{ClientPacket, ServerPacket};
 
         let arrow = ItemStack::new(1, &Item::ARROW).to_nbt().unwrap();
+        let mut intangible_arrow = ItemStack::new(1, &Item::ARROW);
+        intangible_arrow.set_data_component(IntangibleProjectileImpl);
+        let intangible_arrow = intangible_arrow.to_nbt().unwrap();
         let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
         crossbow.set_data_component(ChargedProjectilesImpl {
             // Older decoders stored an empty compound for a received projectile.
-            projectiles: vec![arrow.clone(), vultrite_nbt::compound::NbtCompound::new()],
+            projectiles: vec![
+                intangible_arrow.clone(),
+                vultrite_nbt::compound::NbtCompound::new(),
+                arrow.clone(),
+            ],
         });
         let crossbow = ItemStackSerializer(Cow::Owned(crossbow));
         let empty = ItemStackSerializer(Cow::Borrowed(ItemStack::EMPTY));
         let version = JavaMinecraftVersion::V_26_3;
 
-        // Count, crossbow id, patch counts, charged_projectiles id, list length,
-        // then the arrow template (item id, count, patch counts).
-        let wire_stack = [1, 0xd3, 0x0b, 1, 0, 51, 1, 0xf1, 0x07, 1, 0, 0];
+        let wire_stack = [
+            1, 0xd3, 0x0b, 1, 0, 51, 2, // Crossbow with two projectile templates.
+            0xf1, 0x07, 1, 1, 0, 22, 10, 0, // Intangible arrow with an empty network NBT compound.
+            0xf1, 0x07, 1, 0, 0, // Ordinary arrow.
+        ];
         let mut slot_bytes = Vec::new();
         CSetContainerSlot::new(0, 0, 5, &crossbow)
             .write_packet_data(&mut slot_bytes, &version)
             .unwrap();
         assert_eq!(slot_bytes, [&[0, 0, 0, 5][..], &wire_stack].concat());
+
+        let mut data = slot_bytes.as_slice();
+        let decoded = CSetContainerSlot::read(&mut data, &version).unwrap();
+        let charged = decoded
+            .slot_data
+            .0
+            .get_data_component::<ChargedProjectilesImpl>()
+            .unwrap();
+        assert_eq!(charged.projectiles, vec![intangible_arrow.clone(), arrow.clone()]);
+        assert!(data.is_empty());
 
         let mut content_bytes = Vec::new();
         CSetContainerContent::new(VarInt(0), VarInt(0), &[crossbow, empty.clone()], &empty)
@@ -3700,7 +3710,7 @@ mod tests {
             .0
             .get_data_component::<ChargedProjectilesImpl>()
             .unwrap();
-        assert_eq!(charged.projectiles, vec![arrow]);
+        assert_eq!(charged.projectiles, vec![intangible_arrow, arrow]);
         assert!(data.is_empty());
     }
 
