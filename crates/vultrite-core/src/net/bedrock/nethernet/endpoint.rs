@@ -1,24 +1,30 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::{IpAddr, SocketAddr},
+    num::NonZero,
+    sync::Arc,
+};
 
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, State, connect_info::Connected},
     http::{
         HeaderMap, HeaderValue, StatusCode, Uri,
         header::{CONTENT_TYPE, HOST},
+        uri::Authority,
     },
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::IncomingStream,
 };
-use vultrite_auth::{jwt::Jwks, p384::ecdsa::SigningKey};
-use vultrite_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use serde::Serialize;
 use tokio::{
     net::TcpListener,
     sync::{Mutex, OnceCell, mpsc},
 };
 use tracing::{debug, info, trace, warn};
+use vultrite_auth::{jwt::Jwks, p384::ecdsa::SigningKey};
+use vultrite_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 
 use crate::server::Server;
 
@@ -30,6 +36,25 @@ use super::{
 };
 
 const MAX_SDP_SIZE: usize = 1 << 20;
+
+#[derive(Clone, Copy)]
+struct SignalingConnection {
+    remote: SocketAddr,
+    local_ip: Option<IpAddr>,
+}
+
+impl Connected<IncomingStream<'_, TcpListener>> for SignalingConnection {
+    fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
+        Self {
+            remote: *stream.remote_addr(),
+            local_ip: stream
+                .io()
+                .local_addr()
+                .ok()
+                .map(|addr| addr.ip().to_canonical()),
+        }
+    }
+}
 
 /// Accepts Bedrock `NetherNet` connections negotiated through Mojang's HTTP endpoint.
 pub struct NetherNetListener {
@@ -68,6 +93,7 @@ impl NetherNetListener {
             stun_servers: config.stun_servers.clone().into(),
             ice_local_addr,
             external_ip: config.external_ip,
+            external_port: config.external_port,
             ice_router,
             stop_token: server.stop_token.clone(),
         };
@@ -109,7 +135,7 @@ impl NetherNetListener {
         tokio::spawn(async move {
             let result = axum::serve(
                 listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
+                router.into_make_service_with_connect_info::<SignalingConnection>(),
             )
             .with_graceful_shutdown(stop_token.cancelled_owned())
             .await;
@@ -135,7 +161,12 @@ impl NetherNetListener {
     }
 }
 
-async fn unknown_request(ConnectInfo(address): ConnectInfo<SocketAddr>, uri: Uri) -> Response {
+async fn unknown_request(
+    ConnectInfo(SignalingConnection {
+        remote: address, ..
+    }): ConnectInfo<SignalingConnection>,
+    uri: Uri,
+) -> Response {
     debug!(%address, %uri, "Unhandled NetherNet signaling request");
     (StatusCode::NOT_FOUND, "Unknown NetherNet endpoint").into_response()
 }
@@ -155,7 +186,9 @@ struct NetherNetStatus<'a> {
 
 async fn status(
     State(state): State<NetherNetState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    ConnectInfo(SignalingConnection {
+        remote: address, ..
+    }): ConnectInfo<SignalingConnection>,
 ) -> Response {
     let Some(server) = state.server.upgrade() else {
         warn!(%address, "Rejected NetherNet status request because the server is stopping");
@@ -196,7 +229,10 @@ async fn status(
 
 async fn join(
     State(state): State<NetherNetState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    ConnectInfo(SignalingConnection {
+        remote: address,
+        local_ip,
+    }): ConnectInfo<SignalingConnection>,
     Path(network_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -212,19 +248,22 @@ async fn join(
         return (StatusCode::BAD_REQUEST, "SDP offer must be UTF-8").into_response();
     };
 
-    let host = headers.get(HOST).and_then(|host| host.to_str().ok());
-    let uri_authority = uri.authority().map(axum::http::uri::Authority::as_str);
-    let advertised_ip = host
-        .or(uri_authority)
-        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok())
-        .and_then(|authority| authority.host().parse().ok());
-    trace!(
-        ?host,
-        ?uri_authority,
-        ?advertised_ip,
-        "Resolved NetherNet advertised address"
-    );
-    match Box::pin(negotiate_direct(&state, address, &offer, advertised_ip)).await {
+    let host = headers
+        .get(HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    let Some(advertised_addr) = ice_advertisement(
+        state.external_ip,
+        state.external_port,
+        uri.authority().or(host.as_ref()),
+        local_ip,
+        state.ice_local_addr.port(),
+    ) else {
+        warn!(%address, "Unable to determine a NetherNet UDP address to advertise");
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    trace!(%address, %advertised_addr, "Resolved NetherNet advertised address");
+    match Box::pin(negotiate_direct(&state, address, &offer, advertised_addr)).await {
         Ok((answer, _session)) => {
             trace!(%address, %network_id, length = answer.len(), "Returning NetherNet SDP answer");
             let mut response = (StatusCode::OK, answer).into_response();
@@ -237,5 +276,65 @@ async fn join(
             warn!("NetherNet negotiation with {address} failed: {error}");
             (StatusCode::BAD_REQUEST, error).into_response()
         }
+    }
+}
+
+fn ice_advertisement(
+    external_ip: Option<IpAddr>,
+    external_port: Option<NonZero<u16>>,
+    authority: Option<&Authority>,
+    local_ip: Option<IpAddr>,
+    local_port: u16,
+) -> Option<SocketAddr> {
+    let host_ip = authority.and_then(|authority| {
+        let host = authority.host();
+        host.strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host)
+            .parse::<IpAddr>()
+            .ok()
+    });
+    let ip = external_ip.or(host_ip).or(local_ip)?;
+    let port = external_port
+        .map(NonZero::get)
+        .or_else(|| {
+            authority
+                .and_then(Authority::port_u16)
+                .filter(|port| *port != 0)
+        })
+        .unwrap_or(local_port);
+    Some(SocketAddr::new(ip, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uses_local_interface_for_domains_and_advertises_the_public_port() {
+        let authority = "bedrock.example:19132".parse().unwrap();
+        let advertised = ice_advertisement(
+            None,
+            None,
+            Some(&authority),
+            Some("192.0.2.5".parse().unwrap()),
+            19133,
+        );
+        assert_eq!(advertised, Some("192.0.2.5:19132".parse().unwrap()));
+    }
+
+    #[test]
+    fn accepts_literal_ipv6_and_configured_proxy_endpoint() {
+        let authority = "[2001:db8::1]:19132".parse().unwrap();
+        let advertised = ice_advertisement(None, None, Some(&authority), None, 19133);
+        assert_eq!(advertised, Some("[2001:db8::1]:19132".parse().unwrap()));
+        let advertised = ice_advertisement(
+            Some("203.0.113.7".parse().unwrap()),
+            NonZero::new(19134),
+            Some(&authority),
+            None,
+            19133,
+        );
+        assert_eq!(advertised, Some("203.0.113.7:19134".parse().unwrap()));
     }
 }

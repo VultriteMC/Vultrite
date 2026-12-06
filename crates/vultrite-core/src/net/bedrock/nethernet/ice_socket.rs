@@ -1,8 +1,4 @@
-use std::{
-    io::Error,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
-};
+use std::{io::Error, net::SocketAddr, sync::Arc};
 use tokio::net::UdpSocket;
 
 /// Public UDP socket used by Bedrock's `NetherNet` ICE agent.
@@ -12,11 +8,7 @@ pub struct IceSocket {
 
 impl IceSocket {
     pub async fn bind(address: SocketAddr) -> Result<Self, Error> {
-        let ip = match address.ip() {
-            IpAddr::V4(ip) => ip,
-            IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
-        };
-        let socket = Arc::new(UdpSocket::bind((ip, address.port())).await?);
+        let socket = Arc::new(UdpSocket::bind(address).await?);
         Ok(Self { socket })
     }
 

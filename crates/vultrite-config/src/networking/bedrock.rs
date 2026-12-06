@@ -31,6 +31,9 @@ pub struct NetherNetConfig {
     /// Optional public IP advertised when the ICE address is behind NAT.
     #[serde(with = "optional_ip")]
     pub external_ip: Option<IpAddr>,
+    /// Public UDP port advertised when a proxy or NAT maps a different port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_port: Option<NonZero<u16>>,
     /// PKCS#8 P-384 identity key retained across restarts for Trust On First Use.
     pub identity_key: PathBuf,
     /// Optional ICE server URLs. Use `external_ip` for NAT with the single-port UDP mux.
@@ -74,6 +77,7 @@ impl Default for NetherNetConfig {
             enabled: true,
             address,
             external_ip: None,
+            external_port: None,
             identity_key: "nethernet-key.der".into(),
             stun_servers: Vec::new(),
         }

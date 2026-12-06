@@ -190,21 +190,7 @@ impl Jwk {
             AuthError::PublicKeyBuild("JWK missing y coordinate for EC key".into())
         })?;
 
-        let x_bytes = decode_b64_url_nopad(x)?;
-        let y_bytes = decode_b64_url_nopad(y)?;
-
-        if x_bytes.len() != 48 || y_bytes.len() != 48 {
-            return Err(AuthError::PublicKeyBuild(
-                "Invalid P-384 coordinate lengths".into(),
-            ));
-        }
-
-        let mut sec1 = Vec::with_capacity(97);
-        sec1.push(0x04u8);
-        sec1.extend_from_slice(&x_bytes);
-        sec1.extend_from_slice(&y_bytes);
-
-        PublicKey::from_sec1_bytes(&sec1).map_err(|e| AuthError::PublicKeyBuild(e.to_string()))
+        build_p384_key(x, y)
     }
 
     /// Converts this JWK into an RSA [`rsa::PublicKey`].
@@ -233,6 +219,22 @@ impl Jwk {
         rsa::PublicKey::new(n_boxed, e_boxed)
             .map_err(|err| AuthError::PublicKeyBuild(err.to_string()))
     }
+}
+
+fn build_p384_key(x: &str, y: &str) -> Result<PublicKey, AuthError> {
+    let x = decode_b64_url_nopad(x)?;
+    let y = decode_b64_url_nopad(y)?;
+    if x.len() != 48 || y.len() != 48 {
+        return Err(AuthError::PublicKeyBuild(
+            "Invalid P-384 coordinate lengths".into(),
+        ));
+    }
+
+    let mut sec1 = [0; 97];
+    sec1[0] = 0x04;
+    sec1[1..49].copy_from_slice(&x);
+    sec1[49..].copy_from_slice(&y);
+    PublicKey::from_sec1_bytes(&sec1).map_err(|e| AuthError::PublicKeyBuild(e.to_string()))
 }
 
 /// Default expected issuer for Minecraft OIDC authentication tokens.
@@ -541,10 +543,17 @@ pub fn extract_cpk_from_token(token: &str) -> Result<PublicKey, AuthError> {
     let payload_bytes = decode_b64_url_nopad(payload_b64)?;
     let v: Value = serde_json::from_slice(&payload_bytes)?;
 
-    let cpk_b64 = v
-        .get("cpk")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| AuthError::PublicKeyBuild("OIDC payload missing cpk".into()))?;
-
-    build_public_key_from_b64(cpk_b64)
+    let cpk = &v["cpk"];
+    if let Some(der) = cpk.as_str() {
+        return build_public_key_from_b64(der);
+    }
+    if cpk["kty"] == "EC"
+        && cpk["crv"] == "P-384"
+        && let (Some(x), Some(y)) = (cpk["x"].as_str(), cpk["y"].as_str())
+    {
+        return build_p384_key(x, y);
+    }
+    Err(AuthError::PublicKeyBuild(
+        "OIDC payload has no valid P-384 cpk".into(),
+    ))
 }

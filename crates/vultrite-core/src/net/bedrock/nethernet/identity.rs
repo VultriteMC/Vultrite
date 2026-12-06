@@ -7,6 +7,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose};
+use serde_json::{Value, json};
 use vultrite_auth::{
     jwt::Jwks,
     p384::{
@@ -15,10 +16,10 @@ use vultrite_auth::{
             Signature, SigningKey,
             signature::{Signer, Verifier},
         },
-        pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey},
+        elliptic_curve::sec1::ToSec1Point,
+        pkcs8::{DecodePrivateKey, EncodePrivateKey},
     },
 };
-use serde_json::{Value, json};
 
 pub fn load_or_create_identity_key(path: &Path) -> std::io::Result<Arc<SigningKey>> {
     loop {
@@ -180,16 +181,21 @@ fn verify_fingerprint_assertion(
 }
 
 pub(super) fn add_server_identity(sdp: &str, key: &SigningKey) -> Result<String, String> {
-    let public_key = PublicKey::from(key.verifying_key());
-    let public_der = public_key
-        .to_public_key_der()
-        .map_err(|error| error.to_string())?;
-    let public_key = general_purpose::STANDARD.encode(public_der.as_bytes());
+    let point = PublicKey::from(key.verifying_key()).to_sec1_point(false);
+    let (Some(x), Some(y)) = (point.x(), point.y()) else {
+        return Err("NetherNet identity key must have both P-384 coordinates".to_string());
+    };
+    let cpk = json!({
+        "kty": "EC",
+        "crv": "P-384",
+        "x": general_purpose::URL_SAFE_NO_PAD.encode(x),
+        "y": general_purpose::URL_SAFE_NO_PAD.encode(y),
+    });
     let now = unix_time();
     let token = sign_jws(
         key,
-        &json!({"alg": "ES384", "x5u": public_key}),
-        &json!({"exp": now + 60, "iat": now, "cpk": public_key}),
+        &json!({"alg": "ES384"}),
+        &json!({"exp": now + 60, "iat": now, "cpk": cpk}),
     )?;
     let fingerprints = sign_detached(key, fingerprint_payload(sdp)?);
     let assertion = serde_json::to_string(&json!({
@@ -278,6 +284,30 @@ mod tests {
         let answer = add_server_identity(sdp, &key).unwrap();
         let (_, public_key) = verify_and_strip_identity(&answer, None).unwrap();
         assert_eq!(public_key, PublicKey::from(key.verifying_key()));
+
+        let encoded = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("a=identity:"))
+            .unwrap();
+        let identity: Value =
+            serde_json::from_slice(&general_purpose::STANDARD.decode(encoded).unwrap()).unwrap();
+        let assertion: Value =
+            serde_json::from_str(identity["assertion"].as_str().unwrap()).unwrap();
+        let token = assertion["token"].as_str().unwrap();
+        let (signed, signature) = token.rsplit_once('.').unwrap();
+        let payload = signed.split_once('.').unwrap().1;
+        let payload: Value =
+            serde_json::from_slice(&general_purpose::URL_SAFE_NO_PAD.decode(payload).unwrap())
+                .unwrap();
+        assert_eq!(payload["cpk"]["kty"], "EC");
+        assert_eq!(payload["cpk"]["crv"], "P-384");
+        let signature = general_purpose::URL_SAFE_NO_PAD.decode(signature).unwrap();
+        key.verifying_key()
+            .verify(
+                signed.as_bytes(),
+                &Signature::from_slice(&signature).unwrap(),
+            )
+            .unwrap();
     }
 
     #[test]

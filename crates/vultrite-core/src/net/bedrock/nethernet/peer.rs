@@ -1,8 +1,4 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
@@ -11,9 +7,8 @@ use webrtc::{
     data_channel::DataChannel,
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfiguration,
-        RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceCandidateType, RTCIceConnectionState,
-        RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
-        SettingEngineBuilder,
+        RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceConnectionState, RTCIceGatheringState,
+        RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
     },
 };
 
@@ -37,9 +32,16 @@ pub(super) async fn negotiate_direct(
     state: &NetherNetState,
     address: SocketAddr,
     offer: &str,
-    advertised_ip: Option<IpAddr>,
+    advertised_addr: SocketAddr,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
-    Box::pin(negotiate_inner(state, address, offer, None, advertised_ip)).await
+    Box::pin(negotiate_inner(
+        state,
+        address,
+        offer,
+        None,
+        Some(advertised_addr),
+    ))
+    .await
 }
 
 #[expect(
@@ -51,11 +53,10 @@ async fn negotiate_inner(
     address: SocketAddr,
     offer: &str,
     candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
-    advertised_ip: Option<IpAddr>,
+    advertised_addr: Option<SocketAddr>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
-    let signaling = if candidates.is_some() { "LAN" } else { "HTTP" };
-    let direct_ip = candidates.is_none();
-    let advertised_ip = state.external_ip.or(advertised_ip);
+    let direct_ip = advertised_addr.is_some();
+    let signaling = if direct_ip { "HTTP" } else { "LAN" };
     let (offer, client_public_key) = {
         let offer = offer.to_string();
         let require_identity = direct_ip && state.require_client_identity;
@@ -103,14 +104,7 @@ async fn negotiate_inner(
     } else {
         (offer, Vec::new())
     };
-    let peer = Box::pin(build_peer(
-        state,
-        configuration,
-        handler.clone(),
-        direct_ip,
-        advertised_ip,
-    ))
-    .await?;
+    let peer = Box::pin(build_peer(state, configuration, handler.clone(), direct_ip)).await?;
     let session = Arc::new(NetherNetSession::new(
         peer.clone(),
         client_public_key,
@@ -148,12 +142,8 @@ async fn negotiate_inner(
             .await
             .ok_or_else(|| "WebRTC did not produce a local description".to_string())?;
         let answer = remove_component_two_candidates(&answer.sdp);
-        let answer = if direct_ip {
-            let (answer, ufrag, internal) = proxy_answer(
-                &answer,
-                advertised_ip,
-                state.ice_router.public_addr().port(),
-            )?;
+        let answer = if let Some(advertised_addr) = advertised_addr {
+            let (answer, ufrag, internal) = proxy_answer(&answer, advertised_addr)?;
             session.set_ice_route(
                 state
                     .ice_router
@@ -199,7 +189,6 @@ async fn build_peer(
     configuration: RTCConfiguration,
     handler: Arc<NetherNetEventHandler>,
     direct_ip: bool,
-    advertised_ip: Option<IpAddr>,
 ) -> Result<Arc<dyn PeerConnection>, String> {
     let ice_bind_addr = if direct_ip {
         // Direct connections are relayed through the router's loopback socket.
@@ -209,17 +198,10 @@ async fn build_peer(
     } else {
         SocketAddr::new(state.ice_local_addr.ip(), 0)
     };
-    let mut setting_engine_builder = SettingEngineBuilder::default();
-    if direct_ip && let Some(external_ip) = advertised_ip {
-        setting_engine_builder = setting_engine_builder
-            .with_nat_1to1_ips(vec![external_ip.to_string()], RTCIceCandidateType::Host);
-    }
-    let setting_engine = setting_engine_builder.build();
     Ok(Arc::new(
         Box::pin(
             PeerConnectionBuilder::new()
                 .with_configuration(configuration)
-                .with_setting_engine(setting_engine)
                 .with_handler(handler)
                 .with_udp_addrs(vec![ice_bind_addr])
                 .build(),
@@ -279,7 +261,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         trace!(?state, address = %self.address, "NetherNet ICE gathering state changed");
         if state == RTCIceGatheringState::Complete {
-            self.gathering_notify.notify_waiters();
+            self.gathering_notify.notify_one();
         }
     }
 }
@@ -300,6 +282,92 @@ fn remove_component_two_candidates(sdp: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_negotiation_opens_data_channels_through_shared_udp() {
+        use std::sync::Weak;
+        use tokio_util::sync::CancellationToken;
+        use vultrite_auth::p384::ecdsa::SigningKey;
+        use webrtc::data_channel::RTCDataChannelInit;
+
+        use crate::net::bedrock::nethernet::{ice_router::IceRouter, ice_socket::IceSocket};
+
+        let loopback: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let stop_token = CancellationToken::new();
+        let router = IceRouter::bind(
+            IceSocket::bind(loopback).await.unwrap(),
+            Weak::new(),
+            1,
+            stop_token.clone(),
+        )
+        .await
+        .unwrap();
+        let advertised_addr = router.public_addr();
+        let (incoming, mut accepted) = mpsc::channel(1);
+        let state = NetherNetState {
+            server: Weak::new(),
+            incoming,
+            identity_key: Arc::new(SigningKey::from_slice(&[7; 48]).unwrap()),
+            require_client_identity: false,
+            oidc_verifier: None,
+            stun_servers: Arc::from([]),
+            ice_local_addr: advertised_addr,
+            external_ip: None,
+            external_port: None,
+            ice_router: Arc::new(router),
+            stop_token,
+        };
+
+        let gathering_notify = Arc::new(tokio::sync::Notify::new());
+        let client = PeerConnectionBuilder::new()
+            .with_udp_addrs(vec![loopback])
+            .with_handler(Arc::new(NetherNetEventHandler {
+                session: Mutex::new(None),
+                address: loopback,
+                gathering_notify: gathering_notify.clone(),
+            }))
+            .build()
+            .await
+            .unwrap();
+        client
+            .create_data_channel("ReliableDataChannel", None)
+            .await
+            .unwrap();
+        client
+            .create_data_channel(
+                "UnreliableDataChannel",
+                Some(RTCDataChannelInit {
+                    ordered: false,
+                    max_retransmits: Some(0),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+
+        let offer = client.create_offer(None).await.unwrap();
+        client.set_local_description(offer).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), gathering_notify.notified())
+            .await
+            .unwrap();
+        let offer = client.local_description().await.unwrap();
+        let (answer, session) = negotiate_direct(&state, loopback, &offer.sdp, advertised_addr)
+            .await
+            .unwrap();
+        assert!(answer.contains(&format!("127.0.0.1 {} typ host", advertised_addr.port())));
+        client
+            .set_remote_description(RTCSessionDescription::answer(answer).unwrap())
+            .await
+            .unwrap();
+        let (accepted_session, _) = tokio::time::timeout(Duration::from_secs(5), accepted.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&session, &accepted_session));
+        let _ = client.close().await;
+        session.close().await;
+        state.stop_token.cancel();
+    }
 
     #[test]
     fn data_channel_sdp_only_advertises_component_one() {

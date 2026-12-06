@@ -74,6 +74,18 @@ Individual settings are available under `[networking.authentication]`,
 The `encryption` and `keep_alive_time` settings apply to Java Edition. The Bedrock
 transport manages encryption and keep-alive separately.
 
+NetherNet uses TCP for HTTP signaling and UDP for WebRTC on the configured
+`bedrock_address`. Forward both protocols for players connecting from outside
+your network. When using a proxy or NAT, set `external_ip` to the public IP if
+clients connect by hostname. Set `external_port` when the public UDP port differs
+from the signaling port in the client's address.
+
+```toml
+[networking.nethernet]
+external_ip = "203.0.113.7"
+external_port = 19132
+```
+
 On startup, the server adds missing options and registered command permissions to
 `vultrite.toml`, preserving existing values and comments. If the file is missing
 or empty, the server generates a complete default configuration. Use
