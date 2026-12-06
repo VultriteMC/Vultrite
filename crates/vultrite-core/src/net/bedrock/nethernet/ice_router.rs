@@ -17,21 +17,13 @@ use super::ice_socket::IceSocket;
 use crate::server::Server;
 
 enum Command {
-    Register {
-        ufrag: String,
-        internal: SocketAddr,
-        candidates: Vec<SocketAddr>,
-    },
-    Remove {
-        ufrag: String,
-        internal: SocketAddr,
-    },
+    Register { ufrag: String, internal: SocketAddr },
+    Remove { ufrag: String, internal: SocketAddr },
 }
 
 struct Route {
     ufrag: String,
     remote: Option<SocketAddr>,
-    candidates: Vec<SocketAddr>,
 }
 
 /// Routes every direct-IP peer through Vultrite's one public Bedrock UDP socket.
@@ -83,16 +75,10 @@ impl IceRouter {
         self.public_addr
     }
 
-    pub(super) fn register(
-        &self,
-        ufrag: String,
-        internal: SocketAddr,
-        candidates: Vec<SocketAddr>,
-    ) -> Registration {
+    pub(super) fn register(&self, ufrag: String, internal: SocketAddr) -> Registration {
         let _ = self.commands.send(Command::Register {
             ufrag: ufrag.clone(),
             internal,
-            candidates,
         });
         Registration {
             ufrag,
@@ -121,11 +107,10 @@ async fn run(
         tokio::select! {
             () = stop.cancelled() => break,
             Some(command) = commands.recv() => match command {
-                Command::Register { ufrag, internal, candidates } => {
+                Command::Register { ufrag, internal } => {
                     if let Some(old) = routes.insert(internal, Route {
                         ufrag: ufrag.clone(),
                         remote: None,
-                        candidates,
                     }) {
                         by_ufrag.remove(&old.ufrag);
                         by_remote.retain(|_, route| *route != internal);
@@ -174,9 +159,9 @@ async fn run(
             },
             result = internal_socket.recv_from(&mut internal_buffer) => match result {
                 Ok((length, internal)) => {
-                    let target = routes.get(&internal).and_then(|route| {
-                        route.remote.or_else(|| route.candidates.first().copied())
-                    });
+                    // Use the source of the client's ICE check. Behind a proxy,
+                    // that source is the relay's upstream socket.
+                    let target = routes.get(&internal).and_then(|route| route.remote);
                     if let Some(target) = target {
                         if let Err(error) = public.send_to(&internal_buffer[..length], target).await {
                             trace!(%target, %internal, %error, "Failed to route outbound NetherNet ICE packet");
@@ -256,18 +241,13 @@ fn stun_username(packet: &[u8]) -> Option<&str> {
     None
 }
 
-pub(super) fn proxy_offer(sdp: &str, proxy: SocketAddr) -> (String, Vec<SocketAddr>) {
-    let mut candidates = Vec::new();
-    let sdp = rewrite_sdp_candidates(sdp, |fields| {
+pub(super) fn proxy_offer(sdp: &str, proxy: SocketAddr) -> String {
+    rewrite_sdp_candidates(sdp, |fields| {
         if is_component_one_udp(fields) {
-            if let Some(candidate) = candidate_address(fields) {
-                candidates.push(candidate);
-            }
             fields[4] = proxy.ip().to_string();
             fields[5] = proxy.port().to_string();
         }
-    });
-    (sdp, candidates)
+    })
 }
 
 pub(super) fn proxy_answer(
@@ -352,12 +332,8 @@ mod tests {
         let offer =
             "v=0\r\na=ice-ufrag:client\r\na=candidate:1 1 udp 123 192.168.1.7 50000 typ host\r\n";
         let proxy = "127.0.0.1:40000".parse().unwrap();
-        let (offer, candidates) = proxy_offer(offer, proxy);
+        let offer = proxy_offer(offer, proxy);
         assert!(offer.contains("127.0.0.1 40000 typ host"));
-        assert_eq!(
-            candidates,
-            ["192.168.1.7:50000".parse::<SocketAddr>().unwrap()]
-        );
 
         let answer =
             "v=0\r\na=ice-ufrag:server\r\na=candidate:2 1 udp 456 192.168.1.8 51000 typ host\r\n";

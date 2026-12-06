@@ -99,10 +99,10 @@ async fn negotiate_inner(
 
     let configuration = rtc_configuration(&state.stun_servers);
 
-    let (offer, remote_candidates) = if direct_ip {
+    let offer = if direct_ip {
         proxy_offer(&offer, state.ice_router.internal_addr())
     } else {
-        (offer, Vec::new())
+        offer
     };
     let peer = Box::pin(build_peer(state, configuration, handler.clone(), direct_ip)).await?;
     let session = Arc::new(NetherNetSession::new(
@@ -144,11 +144,7 @@ async fn negotiate_inner(
         let answer = remove_component_two_candidates(&answer.sdp);
         let answer = if let Some(advertised_addr) = advertised_addr {
             let (answer, ufrag, internal) = proxy_answer(&answer, advertised_addr)?;
-            session.set_ice_route(
-                state
-                    .ice_router
-                    .register(ufrag, internal, remote_candidates),
-            );
+            session.set_ice_route(state.ice_router.register(ufrag, internal));
             answer
         } else {
             answer

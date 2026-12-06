@@ -76,9 +76,9 @@ transport manages encryption and keep-alive separately.
 
 NetherNet uses TCP for HTTP signaling and UDP for WebRTC on the configured
 `bedrock_address`. Forward both protocols for players connecting from outside
-your network. When using a proxy or NAT, set `external_ip` to the public IP if
-clients connect by hostname. Set `external_port` when the public UDP port differs
-from the signaling port in the client's address.
+your network. Vultrite-Proxy advertises its Bedrock endpoint automatically.
+For direct connections through NAT, you can override the advertised IP or UDP
+port in `[networking.nethernet]`.
 
 ```toml
 [networking.nethernet]
