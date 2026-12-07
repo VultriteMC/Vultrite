@@ -893,6 +893,22 @@ motd = "Bedrock"
     }
 
     #[test]
+    fn bedrock_online_mode_can_be_enabled_independently() {
+        let dir = tempfile::tempdir().expect("create config directory");
+        fs::write(
+            dir.path().join(VultriteConfig::get_path()),
+            "[networking]\nonline_mode = false\nbedrock_online_mode = true\n",
+        )
+        .expect("write config");
+
+        let config = VultriteConfig::load(dir.path());
+        let networking = &config.advanced.networking;
+        assert!(!networking.java.online_mode);
+        assert!(networking.bedrock.online_mode);
+        assert_eq!(networking.bedrock_online_mode, Some(true));
+    }
+
+    #[test]
     fn unified_networking_syncs_to_both_java_and_bedrock() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(VultriteConfig::get_path());

@@ -71,6 +71,10 @@ motd = "My Vultrite server"
 Both editions use `[networking.compression]` and `[networking.packet_limiter]`.
 Individual settings are available under `[networking.authentication]`,
 `[networking.bedrock_authentication]`, and `[networking.nethernet]`.
+Set `bedrock_online_mode = true` under `[networking]` to require Xbox Live
+authentication while Java uses `online_mode = false`. If omitted, Bedrock
+uses the shared `online_mode` value.
+
 The `encryption` and `keep_alive_time` settings apply to Java Edition. The Bedrock
 transport manages encryption and keep-alive separately. Bedrock 1.26.65 shares
 the server's native protocol `2225` and needs no version setting. Additional

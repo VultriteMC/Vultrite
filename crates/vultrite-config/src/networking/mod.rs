@@ -56,8 +56,11 @@ pub struct NetworkingConfig {
     pub bedrock_address: SocketAddr,
     /// Prefix prepended to Bedrock usernames to prevent collisions with Java names (empty = none).
     pub bedrock_username_prefix: String,
-    /// Whether online mode (Mojang / Xbox Live authentication) is enabled for both Java and Bedrock.
+    /// Java online mode and the default for Bedrock when it has no override.
     pub online_mode: bool,
+    /// Overrides Xbox Live authentication independently of Java.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock_online_mode: Option<bool>,
     /// Whether packet encryption is enabled.
     pub encryption: bool,
     /// Maximum number of players allowed on the server (`0` disables the limit).
@@ -120,6 +123,7 @@ impl Default for NetworkingConfig {
             bedrock_address: bedrock.nethernet.address,
             bedrock_username_prefix: bedrock.username_prefix.clone(),
             online_mode: java.online_mode,
+            bedrock_online_mode: None,
             encryption: java.encryption,
             max_players: java.max_players,
             view_distance: java.view_distance,
@@ -172,7 +176,7 @@ impl NetworkingConfig {
         self.bedrock
             .username_prefix
             .clone_from(&self.bedrock_username_prefix);
-        self.bedrock.online_mode = self.online_mode;
+        self.bedrock.online_mode = self.bedrock_online_mode.unwrap_or(self.online_mode);
         self.bedrock.max_players = self.max_players;
         self.bedrock.view_distance = self.view_distance;
         self.bedrock.simulation_distance = self.simulation_distance;

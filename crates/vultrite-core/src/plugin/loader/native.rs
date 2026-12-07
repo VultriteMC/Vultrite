@@ -444,6 +444,27 @@ extern "C" fn host_send_action_bar(
     }
 }
 
+// Native player auth API v1: 0 other edition, 1 Xbox-verified Bedrock, 2 unverified Bedrock.
+// Call only with the borrowed player handle during a native player callback.
+extern "C" fn host_get_bedrock_auth(player: *const c_void) -> u8 {
+    if player.is_null() {
+        return 0;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    if player.client.bedrock().is_none() {
+        return 0;
+    }
+    let Some(server) = player.world().server.upgrade() else {
+        return 2;
+    };
+    let bedrock = &server.advanced_config.networking.bedrock;
+    if bedrock.online_mode && bedrock.authentication.enabled {
+        1
+    } else {
+        2
+    }
+}
+
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {
     if player.is_null() {
         return;
@@ -667,6 +688,7 @@ type NativeTitleInitFn = extern "C" fn(SendTitleComponentsFn);
 type SendActionBarFn =
     extern "C" fn(*const c_void, usize, *const u8, usize, *const u8, usize, u8);
 type NativeActionBarInitFn = extern "C" fn(SendActionBarFn);
+type NativePlayerAuthInitFn = extern "C" fn(extern "C" fn(*const c_void) -> u8);
 type RegisterConsoleCommandFn = extern "C" fn(
     *const c_void,
     *const u8,
@@ -791,6 +813,7 @@ struct NativeCAbiPlugin {
     chat_init: Option<NativeChatInitFn>,
     title_init: Option<NativeTitleInitFn>,
     action_bar_init: Option<NativeActionBarInitFn>,
+    player_auth_init: Option<NativePlayerAuthInitFn>,
     console_init: Option<NativeConsoleInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
     permission_init: Option<NativePermissionInitFn>,
@@ -806,6 +829,7 @@ impl Plugin for NativeCAbiPlugin {
         let chat_init = self.chat_init;
         let title_init = self.title_init;
         let action_bar_init = self.action_bar_init;
+        let player_auth_init = self.player_auth_init;
         let console_init = self.console_init;
         let permission_check = self.permission_check;
         let permission_init = self.permission_init;
@@ -837,6 +861,9 @@ impl Plugin for NativeCAbiPlugin {
             }
             if let Some(init) = action_bar_init {
                 init(host_send_action_bar);
+            }
+            if let Some(init) = player_auth_init {
+                init(host_get_bedrock_auth);
             }
             if let Some(init) = console_init {
                 init(host_register_console_command);
@@ -943,6 +970,12 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|symbol| *symbol)
                 };
+                let player_auth_init = unsafe {
+                    library
+                        .get::<NativePlayerAuthInitFn>(b"server_plugin_init_player_auth_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let console_init = unsafe {
                     library
                         .get::<NativeConsoleInitFn>(b"server_plugin_init_console_api_v1\0")
@@ -967,6 +1000,7 @@ impl PluginLoader for NativePluginLoader {
                     chat_init,
                     title_init,
                     action_bar_init,
+                    player_auth_init,
                     console_init,
                     permission_check,
                     permission_init,
