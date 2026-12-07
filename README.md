@@ -72,7 +72,13 @@ Both editions use `[networking.compression]` and `[networking.packet_limiter]`.
 Individual settings are available under `[networking.authentication]`,
 `[networking.bedrock_authentication]`, and `[networking.nethernet]`.
 The `encryption` and `keep_alive_time` settings apply to Java Edition. The Bedrock
-transport manages encryption and keep-alive separately.
+transport manages encryption and keep-alive separately. Bedrock 1.26.65 shares
+the server's native protocol `2225` and needs no version setting. Additional
+Bedrock protocol numbers use `bedrock_enabled`, `bedrock_min_protocol`,
+`bedrock_max_protocol`, and `allow_unknown_future_versions` under
+`[networking.multiversion]`. Allowing a protocol through the version check does
+not translate incompatible packets. Protocols with different packet layouts
+can require a translation plugin.
 
 NetherNet uses TCP for HTTP signaling and UDP for WebRTC on the configured
 `bedrock_address`. Forward both protocols for players connecting from outside

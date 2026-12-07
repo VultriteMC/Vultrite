@@ -153,6 +153,11 @@ pub const fn admits_bedrock_protocol(config: &MultiVersionConfig, protocol: u32)
     if !config.enabled || !config.bedrock_enabled {
         return false;
     }
+    if protocol > vultrite_world::CURRENT_BEDROCK_MC_PROTOCOL
+        && !config.allow_unknown_future_versions
+    {
+        return false;
+    }
     if config.bedrock_min_protocol > 0 && protocol < config.bedrock_min_protocol {
         return false;
     }

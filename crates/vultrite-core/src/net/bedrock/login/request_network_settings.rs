@@ -14,16 +14,19 @@ fn incompatible_protocol_status(
     mv_cfg: &vultrite_config::networking::MultiVersionConfig,
 ) -> Option<CPlayStatus> {
     if let Ok(protocol) = u32::try_from(client_network_version)
-        && (crate::net::java::multiversion::admits_bedrock_protocol(mv_cfg, protocol)
-            || versions.admits_protocol(protocol))
+        && (protocol == CURRENT_BEDROCK_MC_PROTOCOL
+            || crate::net::java::multiversion::admits_bedrock_protocol(mv_cfg, protocol)
+            || versions.is_registered(protocol))
     {
         return None;
     }
-    match client_network_version.cmp(&(CURRENT_BEDROCK_MC_PROTOCOL as i32)) {
-        std::cmp::Ordering::Less => Some(CPlayStatus::OutdatedClient),
-        std::cmp::Ordering::Greater => Some(CPlayStatus::OutdatedServer),
-        std::cmp::Ordering::Equal => None,
-    }
+    Some(
+        if client_network_version < CURRENT_BEDROCK_MC_PROTOCOL as i32 {
+            CPlayStatus::OutdatedClient
+        } else {
+            CPlayStatus::OutdatedServer
+        },
+    )
 }
 
 impl BedrockClient {
@@ -86,11 +89,18 @@ impl BedrockClient {
             &server.plugin_manager.bedrock_versions,
             &server.advanced_config.networking.multiversion,
         ) {
+            debug!(
+                address = %self.address,
+                client_protocol = packet.client_network_version,
+                server_protocol = CURRENT_BEDROCK_MC_PROTOCOL,
+                "Rejected Bedrock network protocol"
+            );
             self.reject_incompatible_protocol(status).await;
             return false;
         }
 
         let protocol = packet.client_network_version as u32;
+        debug!(address = %self.address, protocol, "Accepted Bedrock network protocol");
         self.protocol_version.store(protocol, Ordering::Relaxed);
         self.version
             .store(BedrockMinecraftVersion::from_protocol(protocol));
@@ -121,6 +131,42 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_bedrock_26_65_even_outside_the_multiversion_range() {
+        let versions = BedrockVersions::new();
+        let older_only = vultrite_config::networking::MultiVersionConfig {
+            bedrock_min_protocol: 2193,
+            bedrock_max_protocol: 2193,
+            ..Default::default()
+        };
+
+        assert_eq!(CURRENT_BEDROCK_MC_PROTOCOL, 2225);
+        assert!(incompatible_protocol_status(2225, &versions, &older_only).is_none());
+        assert!(matches!(
+            incompatible_protocol_status(2226, &versions, &older_only),
+            Some(CPlayStatus::OutdatedServer)
+        ));
+    }
+
+    #[test]
+    fn bedrock_multiversion_honors_the_future_protocol_setting() {
+        let versions = BedrockVersions::new();
+        let config = vultrite_config::networking::MultiVersionConfig {
+            allow_unknown_future_versions: false,
+            ..Default::default()
+        };
+
+        assert!(incompatible_protocol_status(2193, &versions, &config).is_none());
+        assert!(incompatible_protocol_status(2225, &versions, &config).is_none());
+        assert!(matches!(
+            incompatible_protocol_status(2250, &versions, &config),
+            Some(CPlayStatus::OutdatedServer)
+        ));
+
+        versions.register("translator", [2250]);
+        assert!(incompatible_protocol_status(2250, &versions, &config).is_none());
+    }
 
     #[test]
     fn accepts_current_and_registered_bedrock_protocols() {
