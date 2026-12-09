@@ -60,12 +60,15 @@ impl PendingConnection {
             profile.name.clone()
         };
 
-        if server.advanced_config.networking.java.online_mode {
+        if self.require_mojang_auth {
             match self
                 .authenticate(server, &shared_secret, &profile_name)
                 .await
             {
-                Ok(new_profile) => self.gameprofile = Some(new_profile),
+                Ok(new_profile) => {
+                    self.gameprofile = Some(new_profile);
+                    self.mojang_authenticated = true;
+                }
                 Err(error) => {
                     self.kick(match error {
                         AuthError::FailedResponse => TextComponent::translate_cross(

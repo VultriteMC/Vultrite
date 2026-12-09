@@ -22,6 +22,7 @@ use crate::{
     plugin::{
         BoxFuture, Context, EventPriority, EventRwHandler, PLUGIN_API_VERSION, PluginFuture,
         api::events::player::{
+            async_player_pre_login::JavaLoginAuthenticationEvent,
             player_chat::PlayerChatEvent,
             player_command_preprocess::PlayerCommandPreprocessEvent,
             player_join::PlayerJoinEvent,
@@ -454,6 +455,15 @@ extern "C" fn host_get_bedrock_auth(player: *const c_void) -> u8 {
     u8::from(player.client.bedrock().is_some())
 }
 
+// Call only with the borrowed player handle during a native player callback.
+extern "C" fn host_get_java_auth(player: *const c_void) -> u8 {
+    if player.is_null() {
+        return 0;
+    }
+    let player = unsafe { &*(player.cast::<Player>()) };
+    u8::from(matches!(&player.client, ClientPlatform::Java(client) if client.mojang_authenticated))
+}
+
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {
     if player.is_null() {
         return;
@@ -678,6 +688,8 @@ type SendActionBarFn =
     extern "C" fn(*const c_void, usize, *const u8, usize, *const u8, usize, u8);
 type NativeActionBarInitFn = extern "C" fn(SendActionBarFn);
 type NativePlayerAuthInitFn = extern "C" fn(extern "C" fn(*const c_void) -> u8);
+type NativeJavaLoginInitFn = extern "C" fn(u8, extern "C" fn(*const c_void) -> u8);
+type NativeJavaLoginRequireAuthFn = extern "C" fn(*const u8, usize, *const u8, usize) -> u8;
 type RegisterConsoleCommandFn = extern "C" fn(
     *const c_void,
     *const u8,
@@ -695,6 +707,25 @@ type RefreshCommandsFn = extern "C" fn(*const c_void, *const u8, usize);
 type NativePermissionInitFn = extern "C" fn(*const c_void, RefreshCommandsFn);
 
 struct CAbiPermissionHandler(NativePermissionCheckFn);
+
+struct CAbiJavaLoginHandler(NativeJavaLoginRequireAuthFn);
+
+impl EventRwHandler<JavaLoginAuthenticationEvent> for CAbiJavaLoginHandler {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut JavaLoginAuthenticationEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !event.require_mojang_auth {
+                let name = &event.player_name;
+                let ip = event.ip_address.ip().to_string();
+                event.require_mojang_auth =
+                    (self.0)(name.as_ptr(), name.len(), ip.as_ptr(), ip.len()) != 0;
+            }
+        })
+    }
+}
 
 impl EventRwHandler<PlayerPermissionCheckEvent> for CAbiPermissionHandler {
     fn handle<'a>(
@@ -803,6 +834,8 @@ struct NativeCAbiPlugin {
     title_init: Option<NativeTitleInitFn>,
     action_bar_init: Option<NativeActionBarInitFn>,
     player_auth_init: Option<NativePlayerAuthInitFn>,
+    java_login_init: Option<NativeJavaLoginInitFn>,
+    java_login_require_auth: Option<NativeJavaLoginRequireAuthFn>,
     console_init: Option<NativeConsoleInitFn>,
     permission_check: Option<NativePermissionCheckFn>,
     permission_init: Option<NativePermissionInitFn>,
@@ -819,6 +852,8 @@ impl Plugin for NativeCAbiPlugin {
         let title_init = self.title_init;
         let action_bar_init = self.action_bar_init;
         let player_auth_init = self.player_auth_init;
+        let java_login_init = self.java_login_init;
+        let java_login_require_auth = self.java_login_require_auth;
         let console_init = self.console_init;
         let permission_check = self.permission_check;
         let permission_init = self.permission_init;
@@ -854,12 +889,25 @@ impl Plugin for NativeCAbiPlugin {
             if let Some(init) = player_auth_init {
                 init(host_get_bedrock_auth);
             }
+            if let Some(init) = java_login_init {
+                let encryption = server.server.advanced_config.networking.java.encryption;
+                init(
+                    u8::from(encryption && java_login_require_auth.is_some()),
+                    host_get_java_auth,
+                );
+            }
             if let Some(init) = console_init {
                 init(host_register_console_command);
             }
             let code = init_fn(api);
             let elapsed_ms = started.elapsed().as_millis();
             if code == 0 {
+                if let Some(require_auth) = java_login_require_auth {
+                    server.register_event_blocking(
+                        Arc::new(CAbiJavaLoginHandler(require_auth)),
+                        EventPriority::Normal,
+                    );
+                }
                 if let Some(init) = permission_init {
                     init(ctx_ptr, host_refresh_commands);
                 }
@@ -965,6 +1013,18 @@ impl PluginLoader for NativePluginLoader {
                         .ok()
                         .map(|symbol| *symbol)
                 };
+                let java_login_init = unsafe {
+                    library
+                        .get::<NativeJavaLoginInitFn>(b"server_plugin_init_java_login_api_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
+                let java_login_require_auth = unsafe {
+                    library
+                        .get::<NativeJavaLoginRequireAuthFn>(b"server_plugin_require_java_auth_v1\0")
+                        .ok()
+                        .map(|symbol| *symbol)
+                };
                 let console_init = unsafe {
                     library
                         .get::<NativeConsoleInitFn>(b"server_plugin_init_console_api_v1\0")
@@ -990,6 +1050,8 @@ impl PluginLoader for NativePluginLoader {
                     title_init,
                     action_bar_init,
                     player_auth_init,
+                    java_login_init,
+                    java_login_require_auth,
                     console_init,
                     permission_check,
                     permission_init,

@@ -73,6 +73,8 @@ pub struct PendingConnection {
     pub brand: Option<String>,
     pub packet_limiter: PacketRateLimiter,
     pub verify_token: Option<[u8; 4]>,
+    pub(super) require_mojang_auth: bool,
+    pub(super) mojang_authenticated: bool,
     pub vine_challenge: Option<[u8; 16]>,
     pub velocity_message_id: Option<i32>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
@@ -134,6 +136,8 @@ impl PendingConnection {
             login_started: false,
             login_success_sent: false,
             verify_token: None,
+            require_mojang_auth: false,
+            mojang_authenticated: false,
             vine_challenge: None,
             velocity_message_id: None,
             server,

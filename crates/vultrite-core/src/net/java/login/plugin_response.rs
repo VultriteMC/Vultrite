@@ -26,16 +26,8 @@ impl PendingConnection {
                 &mut self.velocity_message_id,
             ) {
                 Ok((profile, new_address)) => {
-                    self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
-                    if !Self::evict_previous_session(server, &profile).await {
-                        self.kick(TextComponent::text(
-                            "Your previous session is still closing, please try again",
-                        ))
-                        .await;
-                        return Some(PacketHandlerResult::Stop);
-                    }
-                    self.finish_login(server, &profile).await
+                    self.finish_velocity_forwarding(server, profile, new_address)
+                        .await
                 }
                 Err(error) => {
                     self.kick(TextComponent::text(error.to_string())).await;
@@ -75,16 +67,8 @@ impl PendingConnection {
                 &mut self.velocity_message_id,
             ) {
                 Ok((profile, new_address)) => {
-                    self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
-                    if !Self::evict_previous_session(server, &profile).await {
-                        self.kick(TextComponent::text(
-                            "Your previous session is still closing, please try again",
-                        ))
-                        .await;
-                        return Some(PacketHandlerResult::Stop);
-                    }
-                    self.finish_login(server, &profile).await
+                    self.finish_velocity_forwarding(server, profile, new_address)
+                        .await
                 }
                 Err(error) => {
                     self.kick(TextComponent::text(error.to_string())).await;
@@ -98,6 +82,37 @@ impl PendingConnection {
 }
 
 impl PendingConnection {
+    async fn finish_velocity_forwarding(
+        &mut self,
+        server: &Arc<Server>,
+        profile: GameProfile,
+        new_address: std::net::SocketAddr,
+    ) -> Option<PacketHandlerResult> {
+        self.gameprofile = Some(profile.clone());
+        self.address = new_address;
+
+        // Vultrite Proxy can relay Java encryption end to end after signed
+        // forwarding. Use this only when its signed profile advertises support.
+        let relays_encryption = profile.properties.load().iter().any(|property| {
+            property.name.as_ref() == "vlogin_backend_auth" && property.value.as_ref() == "1"
+        });
+        if relays_encryption
+            && Self::requires_mojang_authentication(server, &profile.name, new_address).await
+        {
+            self.request_login_encryption(server, true).await;
+            return None;
+        }
+
+        if !Self::evict_previous_session(server, &profile).await {
+            self.kick(TextComponent::text(
+                "Your previous session is still closing, please try again",
+            ))
+            .await;
+            return Some(PacketHandlerResult::Stop);
+        }
+        self.finish_login(server, &profile).await
+    }
+
     /// How long a new login waits for the previous session of the same UUID to be removed.
     const SESSION_EVICTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 

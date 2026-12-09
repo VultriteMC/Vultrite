@@ -104,6 +104,8 @@ pub struct JavaClient {
     pub version: AtomicCell<JavaMinecraftVersion>,
     /// The client's game profile information. Direct field (lock-free).
     pub gameprofile: GameProfile,
+    /// Set only after this connection has been verified by Mojang.
+    pub(crate) mojang_authenticated: bool,
     /// The client's configuration settings. Lock-free `ArcSwap`.
     pub config: ArcSwap<PlayerConfig>,
     /// The Address used to connect to the Server, Sent in the Handshake. Direct field.
@@ -180,6 +182,7 @@ impl JavaClient {
         Self {
             id: pending.id,
             gameprofile,
+            mojang_authenticated: pending.mojang_authenticated,
             config: ArcSwap::from_pointee(config),
             server_address: pending.server_address,
             address: pending.address,

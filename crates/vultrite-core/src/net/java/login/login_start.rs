@@ -2,6 +2,40 @@
 use super::*;
 
 impl PendingConnection {
+    pub(super) async fn requires_mojang_authentication(
+        server: &Arc<Server>,
+        name: &str,
+        ip_address: std::net::SocketAddr,
+    ) -> bool {
+        let java = &server.advanced_config.networking.java;
+        java.online_mode
+            || (java.encryption
+                && server
+                    .plugin_manager
+                    .fire(
+                        server,
+                        crate::plugin::player::JavaLoginAuthenticationEvent {
+                            player_name: name.to_string(),
+                            ip_address,
+                            require_mojang_auth: false,
+                        },
+                    )
+                    .await
+                    .require_mojang_auth)
+    }
+
+    pub(super) async fn request_login_encryption(
+        &mut self,
+        server: &Server,
+        require_mojang_auth: bool,
+    ) {
+        let verify_token: [u8; 4] = rand::random();
+        self.verify_token = Some(verify_token);
+        self.require_mojang_auth = require_mojang_auth;
+        let request = server.encryption_request(&verify_token, require_mojang_auth).await;
+        self.send_packet_now(&request).await;
+    }
+
     pub async fn handle_login_start(
         &mut self,
         server: &Arc<Server>,
@@ -68,36 +102,36 @@ impl PendingConnection {
             .await;
             Some(PacketHandlerResult::Stop)
         } else {
-            let id = if server.advanced_config.networking.java.online_mode {
+            let java = &server.advanced_config.networking.java;
+            let name = login_start.name.into_string();
+            let require_mojang_auth =
+                Self::requires_mojang_authentication(server, &name, self.address).await;
+            let id = if java.online_mode {
                 login_start.uuid
             } else {
-                offline_uuid(&login_start.name)
+                offline_uuid(&name)
             };
 
             let profile = GameProfile {
                 id,
-                name: login_start.name.into_string(),
+                name,
                 properties: ArcSwap::new(Arc::new(vec![])),
                 profile_actions: None,
             };
 
-            if server.advanced_config.networking.java.compression.enabled {
+            if java.compression.enabled {
                 self.enable_compression(server).await;
             }
 
             self.gameprofile = Some(profile.clone());
 
-            let online_mode = server.advanced_config.networking.java.online_mode;
             // Clients before 1.20.5 have no `should_authenticate` flag in `CEncryptionRequest`
             // and always contact Mojang's session server on encryption.
-            if server.advanced_config.networking.java.encryption
-                && (online_mode
+            if java.encryption
+                && (require_mojang_auth
                     || self.version.load() >= vultrite_util::version::JavaMinecraftVersion::V_1_20_5)
             {
-                let verify_token: [u8; 4] = rand::random();
-                self.verify_token = Some(verify_token);
-                self.send_packet_now(&server.encryption_request(&verify_token, online_mode).await)
-                    .await;
+                self.request_login_encryption(server, require_mojang_auth).await;
                 None
             } else {
                 self.finish_login(server, &profile).await

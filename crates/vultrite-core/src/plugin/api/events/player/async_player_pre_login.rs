@@ -19,3 +19,12 @@ pub struct AsyncPlayerPreLoginEvent {
     /// The kick message if the connection is rejected.
     pub kick_message: TextComponent,
 }
+
+/// Allows a plugin to require Mojang authentication for a Java connection
+/// when the server's global online mode is disabled.
+#[derive(Event, Clone)]
+pub struct JavaLoginAuthenticationEvent {
+    pub player_name: String,
+    pub ip_address: SocketAddr,
+    pub require_mojang_auth: bool,
+}
