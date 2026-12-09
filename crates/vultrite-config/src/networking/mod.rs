@@ -40,8 +40,8 @@ pub use book_size::BookSizeConfig;
 
 /// Unified configuration for server networking (shared by both Java Edition and Bedrock Edition).
 ///
-/// Common settings (`online_mode`, `encryption`, `max_players`, `view_distance`,
-/// `simulation_distance`, `keep_alive_time`, `motd`) live once under `[networking]`
+/// Common settings (`max_players`, `view_distance`, `simulation_distance`, `motd`)
+/// live once under `[networking]`
 /// and are automatically propagated to both Java and Bedrock subsystems on load.
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
@@ -56,11 +56,8 @@ pub struct NetworkingConfig {
     pub bedrock_address: SocketAddr,
     /// Prefix prepended to Bedrock usernames to prevent collisions with Java names (empty = none).
     pub bedrock_username_prefix: String,
-    /// Java online mode and the default for Bedrock when it has no override.
+    /// Whether Java Edition requires authenticated Minecraft accounts.
     pub online_mode: bool,
-    /// Overrides Xbox Live authentication independently of Java.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bedrock_online_mode: Option<bool>,
     /// Whether packet encryption is enabled.
     pub encryption: bool,
     /// Maximum number of players allowed on the server (`0` disables the limit).
@@ -123,7 +120,6 @@ impl Default for NetworkingConfig {
             bedrock_address: bedrock.nethernet.address,
             bedrock_username_prefix: bedrock.username_prefix.clone(),
             online_mode: java.online_mode,
-            bedrock_online_mode: None,
             encryption: java.encryption,
             max_players: java.max_players,
             view_distance: java.view_distance,
@@ -176,7 +172,6 @@ impl NetworkingConfig {
         self.bedrock
             .username_prefix
             .clone_from(&self.bedrock_username_prefix);
-        self.bedrock.online_mode = self.bedrock_online_mode.unwrap_or(self.online_mode);
         self.bedrock.max_players = self.max_players;
         self.bedrock.view_distance = self.view_distance;
         self.bedrock.simulation_distance = self.simulation_distance;
@@ -211,13 +206,19 @@ impl NetworkingConfig {
                 continue;
             };
             let mut legacy_settings = toml::Table::new();
-            for (key, value) in legacy {
+            for (key, mut value) in legacy {
                 let target = match (edition, key.as_str()) {
                     ("java", "enabled") => "java_enabled",
                     ("java", "address") => "java_address",
                     ("bedrock", "enabled") => "bedrock_enabled",
                     ("bedrock", "username_prefix") => "bedrock_username_prefix",
-                    ("bedrock", "authentication") => "bedrock_authentication",
+                    ("bedrock", "online_mode") => continue,
+                    ("bedrock", "authentication") => {
+                        if let Some(authentication) = value.as_table_mut() {
+                            authentication.remove("enabled");
+                        }
+                        "bedrock_authentication"
+                    }
                     ("bedrock", "nethernet") => {
                         if let Some(address) = value.get("address") {
                             networking

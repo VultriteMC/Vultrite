@@ -113,7 +113,6 @@ impl NetherNetDiscovery {
             network_id = self.network_id,
             advertisement_id = format_args!("{:016x}", self.advertisement_id),
             version = SERVER_DATA_VERSION,
-            online_mode = server.advanced_config.networking.bedrock.online_mode,
             "Sent NetherNet LAN discovery response"
         );
         Ok(())
@@ -288,7 +287,6 @@ pub(super) fn encode_discovery_response(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .gamemode as u8;
-    let config = &server.advanced_config.networking.bedrock;
     encode_response(
         network_id,
         advertisement_id,
@@ -298,7 +296,6 @@ pub(super) fn encode_discovery_response(
         players,
         server.advanced_config.networking.bedrock.max_players,
         server.basic_config.hardcore,
-        !(config.online_mode && config.authentication.enabled),
     )
 }
 
@@ -312,7 +309,6 @@ fn encode_response(
     player_count: u32,
     max_player_count: u32,
     hardcore: bool,
-    accepts_self_signed: bool,
 ) -> Result<Vec<u8>, Error> {
     let mut server_data = vec![SERVER_DATA_VERSION];
     push_string(&mut server_data, server_name)?;
@@ -322,7 +318,8 @@ fn encode_response(
     VarInt(i32::try_from(player_count).unwrap_or(i32::MAX)).write(&mut server_data)?;
     VarInt(i32::try_from(max_player_count).unwrap_or(i32::MAX)).write(&mut server_data)?;
     VarInt(i32::from(game_mode)).write(&mut server_data)?;
-    server_data.extend_from_slice(&[0, u8::from(hardcore), 1, u8::from(accepts_self_signed)]);
+    // Advertise Xbox Live authentication with self-signed sessions disabled.
+    server_data.extend_from_slice(&[0, u8::from(hardcore), 1, 0]);
     push_string(&mut server_data, &format!("{advertisement_id:016x}"))?;
     VarInt(4).write(&mut server_data)?;
 
@@ -438,38 +435,33 @@ mod tests {
 
     #[test]
     fn encodes_current_server_data() {
-        for (accepts_self_signed, authentication_flags) in [(false, "0100"), (true, "0101")] {
-            let response = encode_response(
-                99,
-                0x9bb64bcf14727bdb,
-                "Dedicated Server",
-                "Creative level",
-                1,
-                0,
-                10,
-                false,
-                accepts_self_signed,
-            )
-            .unwrap();
-            let mut payload = response[CHECKSUM_SIZE..].to_vec();
-            decrypt(&mut payload).unwrap();
-            let padding = usize::from(*payload.last().unwrap());
-            payload.truncate(payload.len() - padding);
-            assert_eq!(
-                usize::from(u16::from_le_bytes(payload[..2].try_into().unwrap())),
-                payload.len()
-            );
-            let application_length =
-                u32::from_le_bytes(payload[20..24].try_into().unwrap()) as usize;
-            let server_data = hex::decode(&payload[24..24 + application_length]).unwrap();
-            assert_eq!(
-                hex::encode(server_data),
-                format!(
-                    "071044656469636174656420536572766572e22207312e32362e3633\
-             0e4372656174697665206c6576656c0014020000{authentication_flags}103962623634626366313437323762646208"
-                )
-            );
-        }
+        let response = encode_response(
+            99,
+            0x9bb64bcf14727bdb,
+            "Dedicated Server",
+            "Creative level",
+            1,
+            0,
+            10,
+            false,
+        )
+        .unwrap();
+        let mut payload = response[CHECKSUM_SIZE..].to_vec();
+        decrypt(&mut payload).unwrap();
+        let padding = usize::from(*payload.last().unwrap());
+        payload.truncate(payload.len() - padding);
+        assert_eq!(
+            usize::from(u16::from_le_bytes(payload[..2].try_into().unwrap())),
+            payload.len()
+        );
+        let application_length =
+            u32::from_le_bytes(payload[20..24].try_into().unwrap()) as usize;
+        let server_data = hex::decode(&payload[24..24 + application_length]).unwrap();
+        assert_eq!(
+            hex::encode(server_data),
+            "071044656469636174656420536572766572e22207312e32362e3633\
+             0e4372656174697665206c6576656c00140200000100103962623634626366313437323762646208"
+        );
     }
 
     #[test]

@@ -832,7 +832,6 @@ identity_key = "custom-key.der"
             assert_eq!(network.java.address.port(), 25566);
             assert_eq!(network.bedrock.nethernet.address.port(), 19133);
             assert!(!network.java.online_mode);
-            assert!(!network.bedrock.online_mode);
             assert_eq!(network.bedrock.max_players, 500);
             assert_eq!(network.bedrock.motd, "Legacy server");
             assert_eq!(network.java.compression.info.threshold, 1024);
@@ -893,19 +892,51 @@ motd = "Bedrock"
     }
 
     #[test]
-    fn bedrock_online_mode_can_be_enabled_independently() {
+    fn obsolete_bedrock_authentication_options_preserve_java_and_bedrock_settings() {
         let dir = tempfile::tempdir().expect("create config directory");
+        let path = dir.path().join(VultriteConfig::get_path());
         fs::write(
-            dir.path().join(VultriteConfig::get_path()),
-            "[networking]\nonline_mode = false\nbedrock_online_mode = true\n",
+            &path,
+            r#"
+[networking.bedrock]
+online_mode = false
+[networking.bedrock.authentication]
+enabled = false
+connect_timeout = 9000
+"#,
         )
-        .expect("write config");
+        .expect("write legacy config");
 
         let config = VultriteConfig::load(dir.path());
         let networking = &config.advanced.networking;
+        assert!(networking.java.online_mode);
+        assert_eq!(networking.bedrock.authentication.connect_timeout, 9000);
+        let upgraded: toml::Value = from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(
+            upgraded["networking"]["bedrock_authentication"]
+                .get("enabled")
+                .is_none()
+        );
+
+        fs::write(
+            &path,
+            r#"
+[networking]
+online_mode = false
+bedrock_online_mode = false
+[networking.bedrock_authentication]
+enabled = false
+read_timeout = 8500
+"#,
+        )
+        .expect("write unified config");
+        let config = VultriteConfig::load(dir.path());
+        let networking = &config.advanced.networking;
         assert!(!networking.java.online_mode);
-        assert!(networking.bedrock.online_mode);
-        assert_eq!(networking.bedrock_online_mode, Some(true));
+        assert_eq!(networking.bedrock.authentication.read_timeout, 8500);
+        let serialized = toml::Value::try_from(networking).unwrap();
+        assert!(serialized.get("bedrock_online_mode").is_none());
+        assert!(serialized["bedrock_authentication"].get("enabled").is_none());
     }
 
     #[test]
@@ -929,7 +960,6 @@ motd = "Unified Vultrite"
 
         let config = VultriteConfig::load(dir.path());
         assert!(!config.advanced.networking.java.online_mode);
-        assert!(!config.advanced.networking.bedrock.online_mode);
         assert_eq!(config.advanced.networking.java.max_players, 500);
         assert_eq!(config.advanced.networking.bedrock.max_players, 500);
         assert_eq!(config.advanced.networking.java.motd, "Unified Vultrite");

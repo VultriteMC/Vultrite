@@ -20,10 +20,10 @@ use axum::{
 use serde::Serialize;
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, OnceCell, mpsc},
+    sync::{Mutex, mpsc},
 };
 use tracing::{debug, info, trace, warn};
-use vultrite_auth::{jwt::Jwks, p384::ecdsa::SigningKey};
+use vultrite_auth::p384::ecdsa::SigningKey;
 use vultrite_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 
 use crate::server::Server;
@@ -66,7 +66,6 @@ impl NetherNetListener {
     pub async fn bind(
         server: &Arc<Server>,
         identity_key: Arc<SigningKey>,
-        oidc_verifier: Option<Arc<OnceCell<(String, Jwks)>>>,
         ice_socket: IceSocket,
     ) -> std::io::Result<Self> {
         let config = &server.advanced_config.networking.bedrock.nethernet;
@@ -88,8 +87,7 @@ impl NetherNetListener {
             server: Arc::downgrade(server),
             incoming,
             identity_key,
-            require_client_identity: server.advanced_config.networking.bedrock.online_mode,
-            oidc_verifier,
+            oidc_verifier: server.bedrock_oidc_keys.clone(),
             stun_servers: config.stun_servers.clone().into(),
             ice_local_addr,
             external_ip: config.external_ip,

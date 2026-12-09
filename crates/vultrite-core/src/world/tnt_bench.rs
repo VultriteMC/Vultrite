@@ -28,8 +28,7 @@ async fn test_server(world_dir: &std::path::Path) -> Arc<crate::server::Server> 
         ..BasicConfiguration::default()
     };
     let mut advanced_config = AdvancedConfiguration::default();
-    advanced_config.networking.bedrock.online_mode = false;
-    advanced_config.networking.bedrock.authentication.enabled = false;
+    advanced_config.networking.bedrock.enabled = false;
     let vanilla_data = crate::data::VanillaData {
         banned_ip_list: std::sync::RwLock::new(crate::data::banned_ip::BannedIpList::default()),
         banned_player_list: std::sync::RwLock::new(

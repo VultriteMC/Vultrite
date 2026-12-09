@@ -10089,7 +10089,7 @@ mod tests {
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
-        advanced.networking.bedrock.online_mode = false;
+        advanced.networking.bedrock.enabled = false;
         let server = Server::new(
             basic,
             advanced,

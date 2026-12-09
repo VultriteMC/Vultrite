@@ -44,10 +44,10 @@ pub enum LoginError {
     InvalidUsername,
     #[error("Could not parse UUID from validated token")]
     InvalidUuid,
-    #[error("Cannot accept self-signed token. Authentication is enforced by server config.")]
+    #[error("Bedrock Edition requires an authenticated Xbox Live account.")]
     SelfSignedNotAllowed,
-    #[error("Got a guest/splitscreen login request. Currently unimplemented.")]
-    GuestUnimplemented,
+    #[error("Sign in to Xbox Live to join on Bedrock Edition.")]
+    GuestNotAllowed,
     #[error("Failed to decode extra using decode_b64_url_nopad.")]
     DecodeExtraError,
 }
@@ -71,32 +71,19 @@ struct AuthPayload {
 async fn verify_oidc_token_path(
     server: &Server,
     token: &str,
-    self_signed: bool,
 ) -> Result<vultrite_auth::jwt::PlayerClaims, LoginError> {
+    let (issuer, jwks) = server.bedrock_oidc_keys.get().cloned().ok_or_else(|| {
+        LoginError::ChainValidationFailed(AuthError::PublicKeyBuild(
+            "OIDC keys not initialized".into(),
+        ))
+    })?;
     let token = token.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    if self_signed {
-        server.compute_pool.spawn(move || {
-            let res = vultrite_auth::jwt::verify_oidc_token_self_signed(&token)
-                .map_err(LoginError::ChainValidationFailed);
-            let _ = tx.send(res);
-        });
-    } else {
-        let (issuer, jwks) =
-            server
-                .bedrock_oidc_keys
-                .get()
-                .cloned()
-                .ok_or(LoginError::ChainValidationFailed(
-                    AuthError::PublicKeyBuild("OIDC keys not initialized".into()),
-                ))?;
-
-        server.compute_pool.spawn(move || {
-            let res = vultrite_auth::jwt::verify_oidc_token(&token, &issuer, &jwks)
-                .map_err(LoginError::ChainValidationFailed);
-            let _ = tx.send(res);
-        });
-    }
+    server.compute_pool.spawn(move || {
+        let res = vultrite_auth::jwt::verify_oidc_token(&token, &issuer, &jwks)
+            .map_err(LoginError::ChainValidationFailed);
+        let _ = tx.send(res);
+    });
 
     rx.await.map_err(|_| {
         LoginError::ChainValidationFailed(AuthError::PublicKeyBuild("Task cancelled".into()))

@@ -39,7 +39,6 @@ pub(crate) mod test_support {
         advanced_config.update_checker.enabled = false;
         advanced_config.networking.java.online_mode = false;
         advanced_config.networking.bedrock.enabled = false;
-        advanced_config.networking.bedrock.authentication.enabled = false;
         Server::new(
             basic_config,
             advanced_config,

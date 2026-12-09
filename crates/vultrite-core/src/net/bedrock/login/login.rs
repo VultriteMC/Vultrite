@@ -38,30 +38,10 @@ impl BedrockClient {
         server: &Arc<Server>,
     ) -> Result<(GameProfile, ClientData), LoginError> {
         let auth_payload: AuthPayload = serde_json::from_slice(jwt)?;
-        let player_data = if server.advanced_config.networking.bedrock.online_mode {
-            match auth_payload.authentication_type {
-                AuthenticationType::Full => {
-                    verify_oidc_token_path(server, &auth_payload.token, false).await?
-                }
-                AuthenticationType::SelfSigned => {
-                    if server
-                        .advanced_config
-                        .networking
-                        .bedrock
-                        .authentication
-                        .enabled
-                    {
-                        return Err(LoginError::SelfSignedNotAllowed);
-                    }
-
-                    verify_oidc_token_path(server, &auth_payload.token, true).await?
-                }
-                AuthenticationType::Guest => {
-                    return Err(LoginError::GuestUnimplemented);
-                }
-            }
-        } else {
-            vultrite_auth::jwt::extract_oidc_token_player_claims(&auth_payload.token)?
+        let player_data = match auth_payload.authentication_type {
+            AuthenticationType::Full => verify_oidc_token_path(server, &auth_payload.token).await?,
+            AuthenticationType::SelfSigned => return Err(LoginError::SelfSignedNotAllowed),
+            AuthenticationType::Guest => return Err(LoginError::GuestNotAllowed),
         };
 
         let raw_token_str = std::str::from_utf8(raw_token).map_err(|_| {
@@ -80,7 +60,6 @@ impl BedrockClient {
 
         let bedrock_config = &server.advanced_config.networking.bedrock;
         let name = build_username(
-            // Can happen in self-signed / logged out clients
             if player_data.display_name.is_empty() {
                 &client_data.third_party_name
             } else {

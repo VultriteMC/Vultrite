@@ -46,6 +46,8 @@ jobs:
           cargo test -p vultrite-core multiversion
           cargo test -p vultrite-core anti_xray
           cargo test -p vultrite-core request_network_settings
+          cargo test -p vultrite-core encodes_current_server_data
+          cargo test -p vultrite-core direct_negotiation_opens_data_channels_through_shared_udp
 
       - name: Run rail support and Bedrock durability regression tests
         run: |

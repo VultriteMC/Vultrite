@@ -481,9 +481,7 @@ impl VultriteServer {
                 return None;
             }
         };
-        let oidc_verifier = (config.online_mode && config.authentication.enabled)
-            .then(|| server.bedrock_oidc_keys.clone());
-        match NetherNetListener::bind(server, identity_key, oidc_verifier, ice_socket).await {
+        match NetherNetListener::bind(server, identity_key, ice_socket).await {
             Ok(l) => Some(l),
             Err(err) => {
                 error!("Failed to bind Bedrock NetherNet endpoint: {err}");

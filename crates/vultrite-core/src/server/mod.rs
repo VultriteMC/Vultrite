@@ -429,14 +429,7 @@ impl Server {
             });
         }
 
-        if server.advanced_config.networking.bedrock.online_mode
-            && server
-                .advanced_config
-                .networking
-                .bedrock
-                .authentication
-                .enabled
-        {
+        if server.advanced_config.networking.bedrock.enabled {
             let server_clone = server.clone();
             server.spawn_task(async move {
                 let auth = server_clone

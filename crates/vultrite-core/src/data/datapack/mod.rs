@@ -2965,8 +2965,7 @@ mod tests {
         let advanced_config = {
             let mut advanced_config = AdvancedConfiguration::default();
             // Keep the test offline; the defaults would fetch keys and telemetry.
-            advanced_config.networking.bedrock.online_mode = false;
-            advanced_config.networking.bedrock.authentication.enabled = false;
+            advanced_config.networking.bedrock.enabled = false;
             advanced_config
         };
         let vanilla_data = crate::data::VanillaData {

@@ -444,25 +444,14 @@ extern "C" fn host_send_action_bar(
     }
 }
 
-// Native player auth API v1: 0 other edition, 1 Xbox-verified Bedrock, 2 unverified Bedrock.
+// Native player auth API v1: 0 other edition, 1 Xbox-verified Bedrock.
 // Call only with the borrowed player handle during a native player callback.
 extern "C" fn host_get_bedrock_auth(player: *const c_void) -> u8 {
     if player.is_null() {
         return 0;
     }
     let player = unsafe { &*(player.cast::<Player>()) };
-    if player.client.bedrock().is_none() {
-        return 0;
-    }
-    let Some(server) = player.world().server.upgrade() else {
-        return 2;
-    };
-    let bedrock = &server.advanced_config.networking.bedrock;
-    if bedrock.online_mode && bedrock.authentication.enabled {
-        1
-    } else {
-        2
-    }
+    u8::from(player.client.bedrock().is_some())
 }
 
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {

@@ -8,8 +8,6 @@ use std::path::PathBuf;
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(default)]
 pub struct BedrockAuthenticationConfig {
-    /// Whether Xbox Live authentication is enabled/enforced.
-    pub enabled: bool,
     /// Optional custom authentication/discovery URL.
     pub url: Option<String>,
     /// Connection timeout in milliseconds.
@@ -87,7 +85,6 @@ impl Default for NetherNetConfig {
 impl Default for BedrockAuthenticationConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             url: None,
             connect_timeout: 5000,
             read_timeout: 5000,
@@ -123,8 +120,6 @@ mod tests {
 pub struct BedrockConfig {
     /// Whether Bedrock Edition Clients are Accepted.
     pub enabled: bool,
-    /// Whether online mode is enabled.
-    pub online_mode: bool,
     /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
     pub max_players: u32,
     /// The maximum view distance for players.
@@ -157,7 +152,6 @@ impl Default for BedrockConfig {
         let simulation_distance = NonZero::new(8).unwrap_or(NonZero::<u8>::MIN);
         Self {
             enabled: true,
-            online_mode: true,
             max_players: 10000,
             view_distance,
             simulation_distance,

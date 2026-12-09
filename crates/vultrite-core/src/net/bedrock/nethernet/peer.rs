@@ -3,6 +3,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, trace, warn};
+use vultrite_auth::p384::PublicKey;
 use webrtc::{
     data_channel::DataChannel,
     peer_connection::{
@@ -44,10 +45,6 @@ pub(super) async fn negotiate_direct(
     .await
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Negotiation coordinates the complete peer lifecycle"
-)]
 async fn negotiate_inner(
     state: &NetherNetState,
     address: SocketAddr,
@@ -56,30 +53,16 @@ async fn negotiate_inner(
     advertised_addr: Option<SocketAddr>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     let direct_ip = advertised_addr.is_some();
-    let signaling = if direct_ip { "HTTP" } else { "LAN" };
     let (offer, client_public_key) = {
         let offer = offer.to_string();
-        let require_identity = direct_ip && state.require_client_identity;
-        let oidc_verifier = if require_identity {
-            Some(
-                state
-                    .oidc_verifier
-                    .as_ref()
-                    .and_then(|cell| cell.get())
-                    .cloned()
-                    .ok_or_else(|| "Bedrock authentication keys are not ready".to_owned())?,
-            )
-        } else {
-            state
-                .oidc_verifier
-                .as_ref()
-                .and_then(|cell| cell.get())
-                .cloned()
-        };
+        let oidc_verifier = state.oidc_verifier.get().cloned();
+        if direct_ip && oidc_verifier.is_none() {
+            return Err("Bedrock authentication keys are not ready".to_owned());
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let compute_pool = state.server.upgrade().map(|s| s.compute_pool.clone());
         let compute_task = move || {
-            let res = authenticate_client_offer(&offer, require_identity, oidc_verifier.as_ref());
+            let res = authenticate_client_offer(&offer, direct_ip, oidc_verifier.as_ref());
             let _ = tx.send(res);
         };
         if let Some(pool) = compute_pool {
@@ -90,6 +73,28 @@ async fn negotiate_inner(
         rx.await.map_err(|_| "Task cancelled".to_string())?
     }?;
 
+    negotiate_transport(
+        state,
+        address,
+        offer,
+        client_public_key,
+        candidates,
+        advertised_addr,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines, reason = "Negotiation coordinates the peer lifecycle")]
+async fn negotiate_transport(
+    state: &NetherNetState,
+    address: SocketAddr,
+    offer: String,
+    client_public_key: Option<PublicKey>,
+    candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
+    advertised_addr: Option<SocketAddr>,
+) -> Result<(String, Arc<NetherNetSession>), String> {
+    let direct_ip = advertised_addr.is_some();
+    let signaling = if direct_ip { "HTTP" } else { "LAN" };
     let gathering_notify = Arc::new(tokio::sync::Notify::new());
     let handler = Arc::new(NetherNetEventHandler {
         session: Mutex::new(None),
@@ -304,8 +309,7 @@ mod tests {
             server: Weak::new(),
             incoming,
             identity_key: Arc::new(SigningKey::from_slice(&[7; 48]).unwrap()),
-            require_client_identity: false,
-            oidc_verifier: None,
+            oidc_verifier: Arc::new(tokio::sync::OnceCell::new()),
             stun_servers: Arc::from([]),
             ice_local_addr: advertised_addr,
             external_ip: None,
@@ -347,9 +351,31 @@ mod tests {
             .await
             .unwrap();
         let offer = client.local_description().await.unwrap();
-        let (answer, session) = negotiate_direct(&state, loopback, &offer.sdp, advertised_addr)
-            .await
+        assert!(matches!(
+            negotiate_direct(&state, loopback, &offer.sdp, advertised_addr).await,
+            Err(error) if error == "Bedrock authentication keys are not ready"
+        ));
+        state
+            .oidc_verifier
+            .set((
+                "https://example.invalid".to_owned(),
+                vultrite_auth::jwt::Jwks { keys: Vec::new() },
+            ))
             .unwrap();
+        assert!(matches!(
+            negotiate_direct(&state, loopback, &offer.sdp, advertised_addr).await,
+            Err(error) if error == "SDP offer is missing its identity assertion"
+        ));
+        let (answer, session) = negotiate_transport(
+            &state,
+            loopback,
+            offer.sdp,
+            None,
+            None,
+            Some(advertised_addr),
+        )
+        .await
+        .unwrap();
         assert!(answer.contains(&format!("127.0.0.1 {} typ host", advertised_addr.port())));
         client
             .set_remote_description(RTCSessionDescription::answer(answer).unwrap())
