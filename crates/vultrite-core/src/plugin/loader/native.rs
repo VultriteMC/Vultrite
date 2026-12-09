@@ -461,7 +461,12 @@ extern "C" fn host_get_java_auth(player: *const c_void) -> u8 {
         return 0;
     }
     let player = unsafe { &*(player.cast::<Player>()) };
-    u8::from(matches!(&player.client, ClientPlatform::Java(client) if client.mojang_authenticated))
+    u8::from(
+        player
+            .client
+            .java()
+            .is_some_and(|client| client.mojang_authenticated),
+    )
 }
 
 extern "C" fn host_kick_player(player: *const c_void, msg: *const u8, msg_len: usize) {

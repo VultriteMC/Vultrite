@@ -823,10 +823,11 @@ fn build_heartbeat_payload_inner(
     let (max_players, online_mode) = match (java_net.enabled, bedrock_net.enabled) {
         (true, true) => (
             java_net.max_players.max(bedrock_net.max_players),
-            java_net.online_mode && bedrock_net.online_mode,
+            java_net.online_mode,
         ),
         (_, false) => (java_net.max_players, java_net.online_mode),
-        (false, true) => (bedrock_net.max_players, bedrock_net.online_mode),
+        // Bedrock always authenticates players through Xbox Live.
+        (false, true) => (bedrock_net.max_players, true),
     };
 
     let players = collect_players_telemetry(server, player_salt, completed_sessions);
