@@ -14,7 +14,9 @@ use std::{
 
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
-use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
+use serializer::{
+    NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperBedrockLittleEndian, NbtWriteHelperJava,
+};
 use tag::NbtTag;
 use thiserror::Error;
 
@@ -206,6 +208,14 @@ impl Nbt {
     pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
         writer.write_all(&self.write_bedrock())?;
         Ok(())
+    }
+
+    /// Writes a named compound using Bedrock's fixed-width little-endian NBT.
+    pub fn write_bedrock_little_endian<W: Write>(self, writer: W) -> Result<(), Error> {
+        let mut writer = NbtWriteHelperBedrockLittleEndian::new(writer);
+        writer.write_u8(COMPOUND_ID)?;
+        NbtTag::String(self.name.into()).serialize_data(&mut writer)?;
+        self.root_tag.serialize_content(&mut writer)
     }
 
     /// Serializes this document without the root compound's name.

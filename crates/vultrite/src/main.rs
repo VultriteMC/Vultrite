@@ -83,6 +83,8 @@ fn initialize_runtime() {
     // wasmtime-wasi-http/rtc already force) before any client can be constructed.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    std::panic::set_hook(Box::new(handle_panic));
+
     // Initialize global Rayon thread pool with named worker threads,
     // leaving headroom for Tokio network I/O on multi-core hosts.
     let cores = thread::available_parallelism()
@@ -93,10 +95,9 @@ fn initialize_runtime() {
         .num_threads(rayon_threads)
         .stack_size(4 * 1024 * 1024)
         .thread_name(|i| format!("Vultrite-Worker-{i}"))
+        // The panic hook requests shutdown before Rayon handles a detached task's panic.
+        .panic_handler(|_| {})
         .build_global();
-
-    // Set the panic handler.
-    std::panic::set_hook(Box::new(handle_panic));
 
     #[cfg(feature = "console-subscriber")]
     console_subscriber::init();

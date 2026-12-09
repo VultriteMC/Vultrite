@@ -37,7 +37,7 @@ pub(super) fn rail_placement_is_valid(world: &World, block: &Block, pos: &BlockP
 
 pub(super) fn can_place_rail_at(world: &dyn BlockAccessor, pos: &BlockPos) -> bool {
     let state = world.get_block_state(&pos.down());
-    state.is_side_solid(BlockDirection::Up)
+    state.is_side_solid(BlockDirection::Up) || Block::from_state_id(state.id) == &Block::HOPPER
 }
 
 pub(super) fn compute_placed_rail_shape(
@@ -200,4 +200,59 @@ fn compute_flanking_rail_new_shape(
     }
 
     rail.get_new_rail_shape(new_neighbor_directions[0], new_neighbor_directions[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use vultrite_data::dimension::Dimension;
+    use vultrite_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn rails_on_hopper_keep_support_until_the_hopper_is_removed()
+        -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let support = BlockPos::new(8, 64, 8);
+        let rail_pos = support.up();
+        world
+            .level
+            .loaded_chunks
+            .insert(support.chunk_position(), ChunkData::empty_sync(0, 0));
+
+        for rail in [
+            &Block::RAIL,
+            &Block::POWERED_RAIL,
+            &Block::DETECTOR_RAIL,
+            &Block::ACTIVATOR_RAIL,
+        ] {
+            world.set_block_state(
+                &support,
+                Block::HOPPER.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            assert!(server.block_registry.can_place_at(
+                Some(&server),
+                Some(&world),
+                world.as_ref(),
+                None,
+                rail,
+                rail.default_state,
+                &rail_pos,
+                Some(BlockDirection::Up),
+                None,
+            ));
+            world.set_block_state(&rail_pos, rail.default_state.id, BlockFlags::NOTIFY_ALL);
+            assert!(rail_placement_is_valid(&world, rail, &rail_pos));
+
+            world.set_block_state(&support, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+            assert_eq!(world.get_block(&rail_pos), &Block::AIR);
+        }
+
+        server.shutdown().await;
+        Ok(())
+    }
 }

@@ -554,7 +554,7 @@ impl BedrockClient {
                         item_stack_net_id: update.stack_id,
                         custom_name: String::new(),
                         filtered_custom_name: String::new(),
-                        durability_correction: VarInt(0),
+                        durability_correction: update.durability_correction,
                     };
 
                     if let Some(info) = container_info {

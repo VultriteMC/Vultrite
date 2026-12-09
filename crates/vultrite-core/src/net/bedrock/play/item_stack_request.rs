@@ -837,7 +837,7 @@ impl BedrockClient {
                             item_stack_net_id: update.stack_id,
                             custom_name: String::new(),
                             filtered_custom_name: String::new(),
-                            durability_correction: VarInt(0),
+                            durability_correction: update.durability_correction,
                         };
 
                         if let Some(info) = container_info {
@@ -1221,6 +1221,7 @@ pub(crate) struct SlotUpdate {
     pub(crate) slot_id: u8,
     pub(crate) count: u8,
     pub(crate) stack_id: VarInt,
+    pub(crate) durability_correction: VarInt,
 }
 
 pub(crate) fn record_update(
@@ -1230,10 +1231,13 @@ pub(crate) fn record_update(
     stack: &ItemStack,
 ) {
     let count = stack.item_count;
-    let stack_id = if stack.is_empty() {
-        VarInt(0)
+    let (stack_id, durability_correction) = if stack.is_empty() {
+        (VarInt(0), VarInt(0))
     } else {
-        VarInt(stack.uid.get())
+        (
+            VarInt(stack.uid.get()),
+            VarInt(stack.get_damage().clamp(0, i32::from(i16::MAX))),
+        )
     };
     if let Some(existing) = updates
         .iter_mut()
@@ -1241,12 +1245,14 @@ pub(crate) fn record_update(
     {
         existing.count = count;
         existing.stack_id = stack_id;
+        existing.durability_correction = durability_correction;
     } else {
         updates.push(SlotUpdate {
             container_name,
             slot_id,
             count,
             stack_id,
+            durability_correction,
         });
     }
 }
@@ -1721,6 +1727,25 @@ mod tests {
         record_update(&mut updates, container, 0, ItemStack::EMPTY);
         assert_eq!(updates[0].count, 0);
         assert_eq!(updates[0].stack_id, VarInt(0));
+    }
+
+    #[test]
+    fn item_stack_response_records_the_latest_durability() {
+        let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        let container = FullContainerName {
+            container_name: ContainerName::HotBar,
+            dynamic_id: None,
+        };
+        let mut updates = Vec::new();
+
+        stack.set_damage(300);
+        record_update(&mut updates, container.clone(), 0, &stack);
+        assert_eq!(updates[0].durability_correction, VarInt(300));
+
+        stack.set_damage(0);
+        record_update(&mut updates, container, 0, &stack);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].durability_correction, VarInt(0));
     }
 
     #[tokio::test]

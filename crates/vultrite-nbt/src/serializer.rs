@@ -102,19 +102,25 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperJava<W> {
     }
 }
 
-/// Writes Bedrock network NBT primitives using little-endian and variable-length encoding.
-pub struct NbtWriteHelperBedrock<W: Write> {
+/// Writes Bedrock network NBT primitives using variable-length integers.
+pub type NbtWriteHelperBedrock<W> = NbtWriteHelperBedrockFormat<W, true>;
+
+/// Writes Bedrock little-endian NBT primitives using fixed-width integers.
+pub type NbtWriteHelperBedrockLittleEndian<W> = NbtWriteHelperBedrockFormat<W, false>;
+
+/// Writer shared by the two Bedrock NBT formats.
+pub struct NbtWriteHelperBedrockFormat<W: Write, const VARINT: bool> {
     writer: W,
 }
 
-impl<W: Write> NbtWriteHelperBedrock<W> {
-    /// Creates a Bedrock network writer over `w`.
+impl<W: Write, const VARINT: bool> NbtWriteHelperBedrockFormat<W, VARINT> {
+    /// Creates a Bedrock NBT writer over `w`.
     pub const fn new(w: W) -> Self {
         Self { writer: w }
     }
 }
 
-impl<W: Write> NbtWriteHelperBedrock<W> {
+impl<W: Write, const VARINT: bool> NbtWriteHelperBedrockFormat<W, VARINT> {
     fn write_var_u32(&mut self, mut value: u32) -> Result<()> {
         // LEB128
         loop {
@@ -157,12 +163,17 @@ impl<W: Write> NbtWriteHelperBedrock<W> {
         self.write_var_u64(((value << 1) ^ (value >> 63)) as u64)
     }
 
-    fn write_string_len(&mut self, value: u32) -> Result<()> {
-        self.write_var_u32(value)
+    fn write_string_len(&mut self, len: usize) -> Result<()> {
+        if VARINT {
+            self.write_var_u32(u32::try_from(len).map_err(|_| Error::LargeLength(len))?)
+        } else {
+            let len = u16::try_from(len).map_err(|_| Error::LargeLength(len))?;
+            self.write_slice(&len.to_le_bytes())
+        }
     }
 }
 
-impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrock<W> {
+impl<W: Write, const VARINT: bool> NbtWriteHelper for NbtWriteHelperBedrockFormat<W, VARINT> {
     type Writer = W;
 
     fn writer(&mut self) -> &mut Self::Writer {
@@ -173,22 +184,25 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperBedrock<W> {
     define_write_number_le!(write_i8, i8);
     define_write_number_le!(write_i16, i16);
     fn write_i32(&mut self, value: i32) -> Result<()> {
-        self.write_var_i32(value)
+        if VARINT {
+            self.write_var_i32(value)
+        } else {
+            self.write_slice(&value.to_le_bytes())
+        }
     }
     fn write_i64(&mut self, value: i64) -> Result<()> {
-        self.write_var_i64(value)
+        if VARINT {
+            self.write_var_i64(value)
+        } else {
+            self.write_slice(&value.to_le_bytes())
+        }
     }
     define_write_number_le!(write_f32, f32);
     define_write_number_le!(write_f64, f64);
 
     fn write_string(&mut self, value: &str) -> Result<()> {
         let bedrock_string = value.as_bytes();
-        let len = bedrock_string.len();
-        if len > u32::MAX as usize {
-            return Err(Error::LargeLength(len));
-        }
-
-        self.write_string_len(len as u32)?;
+        self.write_string_len(bedrock_string.len())?;
         self.writer
             .write_all(bedrock_string)
             .map_err(Error::Incomplete)?;

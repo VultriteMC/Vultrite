@@ -880,8 +880,7 @@ fn setup_console(mut rl: Editor<VultriteCommandCompleter, FileHistory>, server: 
                     break;
                 }
                 Err(ReadlineError::Eof) => {
-                    info!("CTRL-D");
-                    stop_server();
+                    warn!("Console input closed; the server will keep running");
                     break;
                 }
                 Err(err) => {

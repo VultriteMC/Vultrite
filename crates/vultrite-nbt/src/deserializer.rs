@@ -400,13 +400,19 @@ impl<D> NbtReadHelperJava<D> {
     }
 }
 
-/// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
-pub struct NbtReadHelperBedrock<D> {
+/// Reads Bedrock network NBT primitives using variable-length integers.
+pub type NbtReadHelperBedrock<D> = NbtReadHelperBedrockFormat<D, true>;
+
+/// Reads Bedrock little-endian NBT primitives using fixed-width integers.
+pub type NbtReadHelperBedrockLittleEndian<D> = NbtReadHelperBedrockFormat<D, false>;
+
+/// Reader shared by the two Bedrock NBT formats.
+pub struct NbtReadHelperBedrockFormat<D, const VARINT: bool> {
     reader: D,
 }
 
-impl<D> NbtReadHelperBedrock<D> {
-    /// Creates a Bedrock network reader over `r`.
+impl<D, const VARINT: bool> NbtReadHelperBedrockFormat<D, VARINT> {
+    /// Creates a Bedrock NBT reader over `r`.
     pub const fn new(r: D) -> Self {
         Self { reader: r }
     }
@@ -510,7 +516,7 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
     }
 }
 
-impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrock<D> {
+impl<'a, D: NbtDataSource<'a>, const VARINT: bool> NbtReadHelperBedrockFormat<D, VARINT> {
     fn get_u8(&mut self) -> Result<u8> {
         self.reader.read_u8()
     }
@@ -532,11 +538,19 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelperBedrock<D> {
     }
 
     fn get_string_len(&mut self) -> Result<u32> {
-        self.get_var_u32()
+        if VARINT {
+            self.get_var_u32()
+        } else {
+            let mut buf = [0; 2];
+            self.reader.read_bytes(&mut buf)?;
+            Ok(u32::from(u16::from_le_bytes(buf)))
+        }
     }
 }
 
-impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
+impl<'a, D: NbtDataSource<'a>, const VARINT: bool> NbtReadHelper<'a>
+    for NbtReadHelperBedrockFormat<D, VARINT>
+{
     type Reader = D;
 
     fn reader(&mut self) -> &mut D {
@@ -560,16 +574,36 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
         Ok(i16::from_le_bytes(buf))
     }
     fn get_i32(&mut self) -> Result<i32> {
-        self.get_var_i32()
+        if VARINT {
+            self.get_var_i32()
+        } else {
+            let mut buf = [0; 4];
+            self.reader.read_bytes(&mut buf)?;
+            Ok(i32::from_le_bytes(buf))
+        }
     }
     fn get_i64(&mut self) -> Result<i64> {
-        self.get_var_i64()
+        if VARINT {
+            self.get_var_i64()
+        } else {
+            let mut buf = [0; 8];
+            self.reader.read_bytes(&mut buf)?;
+            Ok(i64::from_le_bytes(buf))
+        }
     }
     fn get_i32_array(&mut self, len: usize) -> Result<Vec<i32>> {
-        self.reader.read_var_i32_array(len)
+        if VARINT {
+            self.reader.read_var_i32_array(len)
+        } else {
+            (0..len).map(|_| self.get_i32()).collect()
+        }
     }
     fn get_i64_array(&mut self, len: usize) -> Result<Vec<i64>> {
-        self.reader.read_var_i64_array(len)
+        if VARINT {
+            self.reader.read_var_i64_array(len)
+        } else {
+            (0..len).map(|_| self.get_i64()).collect()
+        }
     }
     fn get_f32(&mut self) -> Result<f32> {
         let mut buf = [0u8; 4];

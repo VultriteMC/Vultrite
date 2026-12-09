@@ -3,7 +3,7 @@ use std::num::NonZero;
 
 use vultrite_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use vultrite_data::item_stack::ItemStack;
-use vultrite_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
+use vultrite_nbt::{Nbt, deserializer::NbtReadHelperBedrockLittleEndian};
 
 use crate::{
     codec::{var_int::VarInt, var_uint::VarUInt},
@@ -116,20 +116,28 @@ impl NetworkItemDescriptor {
         }
 
         let mut buf = Vec::new();
-        if self.nbt_data.is_empty() {
-            (0i16).write(&mut buf)?;
-        } else {
-            (-1i16).write(&mut buf)?;
-            (1i8).write(&mut buf)?;
-            self.nbt_data.clone().write_to_writer_bedrock(&mut buf)?;
-        }
-        write_user_data_strings(&mut buf, &self.place_on_blocks)?;
-        write_user_data_strings(&mut buf, &self.destroy_blocks)?;
-        if self.id.0 == i32::from(BedrockItem::SHIELD.id) {
-            self.shield_blocking_tick.write(&mut buf)?;
-        }
+        self.write_user_data_payload(&mut buf)?;
         VarUInt(buf.len() as u32).write(writer)?;
         writer.write_all(&buf)
+    }
+
+    fn write_user_data_payload<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
+        if self.nbt_data.is_empty() {
+            (0i16).write(writer)?;
+        } else {
+            (-1i16).write(writer)?;
+            (1i8).write(writer)?;
+            self.nbt_data
+                .clone()
+                .write_bedrock_little_endian(&mut *writer)
+                .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+        }
+        write_user_data_strings(writer, &self.place_on_blocks)?;
+        write_user_data_strings(writer, &self.destroy_blocks)?;
+        if self.id.0 == i32::from(BedrockItem::SHIELD.id) {
+            self.shield_blocking_tick.write(writer)?;
+        }
+        Ok(())
     }
 }
 
@@ -145,7 +153,14 @@ impl From<&ItemStack> for NetworkItemDescriptor {
                     stack_size: stack.item_count as u16,
                     aux_value: VarUInt(mapping.bedrock_data),
                     block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: Nbt::default(),
+                    nbt_data: {
+                        let mut nbt = Nbt::default();
+                        let damage = stack.get_damage();
+                        if damage > 0 && stack.is_damageable() {
+                            nbt.root_tag.put_int("Damage", damage);
+                        }
+                        nbt
+                    },
                     place_on_blocks: Vec::default(),
                     destroy_blocks: Vec::default(),
                     shield_blocking_tick: 0,
@@ -248,23 +263,17 @@ impl PacketRead for ItemStackWrapper {
 
 impl From<&ItemStack> for ItemStackWrapper {
     fn from(stack: &ItemStack) -> Self {
-        if stack.is_empty() {
-            Self::default()
-        } else {
-            JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
-                Self::default(),
-                |mapping| Self {
-                    id: mapping.bedrock_item.id,
-                    stack_size: stack.item_count as u16,
-                    aux_value: VarUInt(mapping.bedrock_data),
-                    block_runtime_id: VarInt::from(mapping.bedrock_block_state),
-                    nbt_data: Nbt::default(),
-                    place_on_blocks: Vec::default(),
-                    destroy_blocks: Vec::default(),
-                    shield_blocking_tick: 0,
-                    net_id: Some(stack.uid),
-                },
-            )
+        let descriptor = NetworkItemDescriptor::from(stack);
+        Self {
+            id: descriptor.id.0 as i16,
+            stack_size: descriptor.stack_size,
+            aux_value: descriptor.aux_value,
+            block_runtime_id: descriptor.block_runtime_id,
+            nbt_data: descriptor.nbt_data,
+            place_on_blocks: descriptor.place_on_blocks,
+            destroy_blocks: descriptor.destroy_blocks,
+            shield_blocking_tick: descriptor.shield_blocking_tick,
+            net_id: (descriptor.id.0 != 0).then_some(stack.uid),
         }
     }
 }
@@ -347,25 +356,18 @@ impl PacketRead for NetworkItemStackDescriptor {
 
 impl From<&ItemStack> for NetworkItemStackDescriptor {
     fn from(stack: &ItemStack) -> Self {
-        if stack.is_empty() {
-            Self::default()
-        } else {
-            JavaToBedrockItemMapping::from_java_item_id(stack.get_item().id).map_or(
-                Self::default(),
-                |mapping| {
-                    // Empty NBT followed by empty can-place and can-destroy lists.
-                    let extra_data = vec![0; 10];
-
-                    Self {
-                        id: mapping.bedrock_item.id,
-                        stack_size: stack.item_count as u16,
-                        aux_value: VarUInt(mapping.bedrock_data),
-                        block_runtime_id: VarUInt(mapping.bedrock_block_state as u32),
-                        extra_data,
-                        net_id: Some(stack.uid),
-                    }
-                },
-            )
+        let descriptor = NetworkItemDescriptor::from(stack);
+        let mut extra_data = Vec::new();
+        if descriptor.id.0 == 0 || descriptor.write_user_data_payload(&mut extra_data).is_err() {
+            return Self::default();
+        }
+        Self {
+            id: descriptor.id.0 as i16,
+            stack_size: descriptor.stack_size,
+            aux_value: descriptor.aux_value,
+            block_runtime_id: VarUInt(descriptor.block_runtime_id.0 as u32),
+            extra_data,
+            net_id: Some(stack.uid),
         }
     }
 }
@@ -649,7 +651,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = NbtReadHelperBedrockLittleEndian::new(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {
@@ -673,6 +675,38 @@ fn read_user_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vultrite_data::item::Item;
+
+    #[test]
+    fn bedrock_item_durability_round_trips_as_little_endian_nbt() -> Result<(), Error> {
+        let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+        stack.set_damage(300);
+        let descriptor = NetworkItemDescriptor::from(&stack);
+        let wrapped = ItemStackWrapper::from(&stack);
+        let compact = NetworkItemStackDescriptor::from(&stack);
+
+        let expected_user_data = [
+            0xff, 0xff, 1, // Versioned NBT.
+            10, 0, 0, // Unnamed compound.
+            3, 6, 0, b'D', b'a', b'm', b'a', b'g', b'e', 0x2c, 0x01, 0, 0, // Damage = 300.
+            0, // End of compound.
+            0, 0, 0, 0, 0, 0, 0, 0, // Empty placement and destruction filters.
+        ];
+        assert_eq!(compact.extra_data, expected_user_data);
+        assert_eq!(compact.net_id, Some(stack.uid));
+        assert_eq!(compact.aux_value.0, descriptor.aux_value.0);
+
+        let mut packet = Vec::new();
+        wrapped.write(&mut packet)?;
+        let decoded = ItemStackWrapper::read(&mut packet.as_slice())?;
+        assert_eq!(decoded.nbt_data.root_tag.get_int("Damage"), Some(300));
+        assert_eq!(decoded.net_id, Some(stack.uid));
+
+        stack.set_damage(0);
+        let repaired = NetworkItemStackDescriptor::from(&stack);
+        assert_eq!(repaired.extra_data, [0; 10]);
+        Ok(())
+    }
 
     #[test]
     fn parses_reserved_container_names() {

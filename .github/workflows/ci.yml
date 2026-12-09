@@ -47,6 +47,12 @@ jobs:
           cargo test -p vultrite-core anti_xray
           cargo test -p vultrite-core request_network_settings
 
+      - name: Run rail support and Bedrock durability regression tests
+        run: |
+          cargo test -p vultrite-core rails_on_hopper_keep_support_until_the_hopper_is_removed
+          cargo test -p vultrite-core item_stack_response_records_the_latest_durability
+          cargo test -p vultrite-protocol bedrock_item_durability_round_trips_as_little_endian_nbt
+
       - name: Save Cargo cache (always, even on failure)
         if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
