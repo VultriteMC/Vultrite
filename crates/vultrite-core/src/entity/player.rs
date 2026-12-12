@@ -6108,39 +6108,28 @@ impl Player {
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
         );
         crate::entity::mob::neutral::tell_neutral_mobs_player_died(self, &self.world());
-        let block_pos = self.position().to_block_pos();
+        let world = self.world();
         // Vanilla `ServerPlayer` records the containing (floored) block
         // position on death for the recovery compass.
         *self
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((
-            ResourceLocation::from(self.world().dimension.minecraft_name),
+            ResourceLocation::from(world.dimension.minecraft_name),
             BlockPos::floored_v(self.position()),
         ));
 
-        let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
-
-        if !keep_inventory {
-            let mut main_inv = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for item in main_inv.iter_mut() {
-                if !item.is_empty() {
-                    let stack = std::mem::replace(item, ItemStack::EMPTY.clone());
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
-                }
+        let keep_inventory = world.level_info.load().game_rules.keep_inventory;
+        if !keep_inventory && !self.is_spectator() {
+            let inventory = self.inventory();
+            let drops: Vec<_> = (0..inventory.size())
+                .map(|slot| inventory.remove_stack(slot))
+                .filter(|stack| !stack.is_empty() && !super::living::prevents_equipment_drop(stack))
+                .collect();
+            let position = self.position() + Vector3::new(0.0, 0.5, 0.0);
+            for stack in drops {
+                self.record_item_drop(&stack);
+                world.spawn_player_death_item(position, stack);
             }
         }
 
@@ -6465,7 +6454,7 @@ impl Player {
         ));
     }
 
-    pub fn drop_item(&self, item_stack: ItemStack) {
+    fn record_item_drop(&self, item_stack: &ItemStack) {
         self.increment_stat(
             statistics::StatisticCategory::Dropped,
             item_stack.item.id as i32,
@@ -6475,6 +6464,10 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+    }
+
+    pub fn drop_item(&self, item_stack: ItemStack) {
+        self.record_item_drop(&item_stack);
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
         let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);

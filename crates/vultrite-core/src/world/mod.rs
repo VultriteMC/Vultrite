@@ -98,7 +98,7 @@ use vultrite_data::{
 use vultrite_data::{BlockDirection, BlockState, HorizontalFacingExt, translation};
 use vultrite_inventory::crafting::recipe_provider::RecipeProvider;
 use vultrite_inventory::screen_handler::InventoryPlayer;
-use vultrite_inventory::{Clearable, Inventory};
+use vultrite_inventory::Inventory;
 use vultrite_nbt::compound::NbtCompound;
 use vultrite_protocol::bedrock::client::set_actor_data::{CSetActorData, PropertySyncData};
 use vultrite_protocol::bedrock::client::start_game::{CStartGame, ServerTelemetryData};
@@ -5256,7 +5256,6 @@ impl World {
         player.set_client_loaded(false);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
         }
 
         player.get_entity().set_pos(position);
@@ -6106,7 +6105,7 @@ impl World {
         }
     }
 
-    /// Returns `false` when a plugin cancels the [`EntitySpawnEvent`].
+    /// Returns `false` when the chunk is at its entity cap or a plugin cancels the spawn.
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
@@ -6127,6 +6126,10 @@ impl World {
             }
         }
 
+        self.spawn_entity_with_event(entity)
+    }
+
+    fn spawn_entity_with_event(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -7152,6 +7155,23 @@ impl World {
 
         let item_entity = Arc::new(ItemEntity::new(entity, stack));
         self.spawn_entity(item_entity);
+    }
+
+    pub(crate) fn spawn_player_death_item(self: &Arc<Self>, position: Vector3<f64>, stack: ItemStack) {
+        let entity = Entity::new(self.clone(), position, &EntityType::ITEM);
+        if !self.fire_item_spawn_event(&entity, &stack) {
+            return;
+        }
+
+        let mut rng = rand::rng();
+        let speed = rng.random_range(0.0..0.5);
+        let angle = rng.random_range(0.0..std::f64::consts::TAU);
+        let (sin, cos) = angle.sin_cos();
+        let velocity = Vector3::new(-sin * speed, 0.2, cos * speed);
+        let item = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
+        // The player's inventory has already been drained, so the chunk cap must
+        // not discard these drops.
+        self.spawn_entity_with_event(item);
     }
 
     pub fn drop_stack_from_face(
